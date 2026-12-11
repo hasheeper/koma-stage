@@ -49,7 +49,8 @@ async function fixture(write: () => Promise<string>, options: {
       ])
       const prompt = JSON.stringify(args.prompt)
       expect(prompt).toContain(sentence)
-      expect(prompt).toContain('露缇导演')
+      expect(prompt).toContain('叙事调度与状态协调原则')
+      expect(prompt).toContain('Lutie 场景与结算补充')
       if (gmCalls === 1) {
         return response([
           { type: 'reasoning', text: '先查杯边的光。' },
@@ -82,7 +83,7 @@ async function fixture(write: () => Promise<string>, options: {
       writerCalls++
       expect(args.tools?.length ?? 0).toBe(0)
       expect(JSON.stringify(args.prompt)).toContain(text)
-      expect(JSON.stringify(args.prompt)).not.toMatch(/露缇导演|tool-result|先查杯边的光/)
+      expect(JSON.stringify(args.prompt)).not.toMatch(/叙事调度与状态协调原则|Lutie 场景与结算补充|tool-result|先查杯边的光/)
       return response([{ type: 'text', text: await write() }])
     },
   )

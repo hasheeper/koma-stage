@@ -18,6 +18,7 @@ import {
 import {loreLibrary,snapshotLore} from './lore-library'
 import {applyPresetRules} from './preset-rules'
 import { errorDetail, wire, type Emit, type ModelAccess } from './models'
+import { GM_CONSTITUTION } from './gm-constitution'
 
 export interface Staged<S> {
   mutations: Mutation[]
@@ -226,7 +227,7 @@ export async function runAgent<S>(
     const {protocol:_,...settings} = models('gm', event.action, signal, emit, { left: policy.maxSteps * 3 })
     const prompt = (state: S) => JSON.stringify({ event, context: extension.projectContext(state, event),
       ...(policy.tools.includes('activate_lore_entry') && {loreCandidates:loreLibrary(catalog).candidates}) })
-    const instructions = [extension.skill, policy.task].join('\n\n')
+    const instructions = [GM_CONSTITUTION, extension.skill, policy.task].filter(Boolean).join('\n\n')
     const missingDelivery = () => Error(policy.stopAfter === 'run_writer'
       ? '导演未调用 Writer 交付本轮演出，可以重试本轮。'
       : '导演未使用 ' + policy.stopAfter + ' 提交本轮结果。')
