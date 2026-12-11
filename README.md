@@ -37,3 +37,11 @@ pnpm verify:release
 餐厨用例从真实标题进舱，经空间调度进入餐厨。`STAGE_HEADED=1 pnpm exec tsx tests/dining-ui.ts` 用可见 Edge 和本地 Mock 核对两种结算时序与单张归档卡。报告在 `test-results/step3/`，可通过 `STAGE_SHOTS_DIR` 改路径。设定 `KOMA_MODELS=.stage/models-step3.json pnpm test:dining-live` 可用实配供应商记录实际请求与首段可见耗时，报告在 `test-results/step3/live-browser/`。
 
 三包分工见 [共享协议](packages/protocol/src/index.ts)、[账本](packages/server/src/ledger.ts) 与 [工作台](packages/workbench/src/App.vue)。作品包服务端入口是受信代码。加载前核对入口及 Manifest `entries.shared` 中每个共享模块的 SHA-256，内置静态服务从包内提供这些模块。生产依赖和作品包禁止第三方原生可执行文件与 Native Addon。
+
+## 文档
+
+- [文档总索引](docs/README.md)
+- [设计哲学与交互宪章（v1.0 定稿）](docs/design-philosophy.md)
+- [立项与核心架构总纲（v2.1 · 0.5.7 基线）](docs/architecture.md)
+- [工作台与 Agent 界面规范（v0.9）](docs/workbench-ui-spec.md)
+- [Lutie 适配总案](../project-lutie/docs/hosted/lutie-adapter.md) · [双仓集成路线图](../project-lutie/docs/hosted/integration-roadmap.md)
