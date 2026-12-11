@@ -1,0 +1,214 @@
+import { readFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { APICallError, wrapLanguageModel } from 'ai'
+import { createOpenAI } from '@ai-sdk/openai'
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createGoogleGenerativeAI } from '@ai-sdk/google'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { z, type EventKind, type Json } from '@koma/protocol'
+import { callTuning } from './settings-contract'
+
+const binding = z.object({
+  ...callTuning.shape,
+  provider: z.enum(['openai', 'openai-compatible', 'google', 'anthropic']),
+  model: z.string().min(1),
+  baseURL: z.url().optional(),
+  providerId: z.string().optional(),
+  apiKey: z.string().optional(),
+  apiKeyEnv: z.string().min(1).optional(),
+  apiKeyFile: z.string().min(1).optional(),
+  baseURLFile: z.string().min(1).optional(),
+  thinkingOff: z.boolean().optional(),
+  temperature: z.number().optional(),
+  maxOutputTokens: z.int().positive().optional(),
+  timeoutMs: z.int().positive().optional(),
+})
+export const bindings = z.object({
+  gm: binding,
+  writer: binding,
+  profiles: z.record(z.string(), binding).optional(),
+  repair: binding.optional(),
+})
+export type Bindings = z.infer<typeof bindings>
+export type Binding = z.infer<typeof binding>
+const defaults = {
+  openai: 'OPENAI_API_KEY',
+  'openai-compatible': 'OPENAI_API_KEY',
+  google: 'GOOGLE_GENERATIVE_AI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+}
+export function readBindings(path: string): Bindings {
+  const config = bindings.parse(JSON.parse(readFileSync(path, 'utf8')))
+  for (const b of [config.gm, config.writer, config.repair, ...Object.values(config.profiles ?? {})]) {
+    if (!b) continue
+    if (b.apiKeyFile) b.apiKeyFile = resolve(dirname(path), b.apiKeyFile)
+    if (b.baseURLFile) {
+      const url = new URL(readFileSync(resolve(dirname(path), b.baseURLFile), 'utf8').trim())
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search)
+        throw Error('模型地址无效')
+      if (b.provider === 'openai-compatible' && url.pathname === '/') url.pathname = '/v1'
+      b.baseURL = url.href.replace(/\/$/, '')
+    }
+  }
+  return config
+}
+export function credentialFor(b: Binding) {
+  return b.apiKey ?? (b.apiKeyFile
+    ? readFileSync(b.apiKeyFile, 'utf8').trim()
+    : process.env[b.apiKeyEnv ?? defaults[b.provider]])
+}
+export function modelFor(b: Binding) {
+  const options = { apiKey: credentialFor(b), baseURL: b.baseURL,
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: 'error' }) }
+  switch (b.provider) {
+    case 'openai':
+      return b.endpoint==='responses' ? createOpenAI(options).responses(b.model) : createOpenAI(options).chat(b.model)
+    case 'anthropic':
+      return createAnthropic(options)(b.model)
+    case 'google':
+      return createGoogleGenerativeAI(options)(b.model)
+    case 'openai-compatible':
+      if (!b.baseURL) throw Error('兼容供应商需要 baseURL')
+      if (b.endpoint==='responses') return createOpenAI(options).responses(b.model)
+      return createOpenAICompatible({ ...options, baseURL: b.baseURL, name: 'compatible' })(b.model)
+  }
+}
+export type Emit = (kind: EventKind, data: Json) => number | void
+export const wire = (value: unknown): Json => JSON.parse(JSON.stringify(value))
+export function errorDetail(error: unknown) {
+  const detail = error && typeof error === 'object'
+    ? error as { name?: string; message?: unknown; issues?: {message?: string}[] } : undefined
+  const readable = (value:unknown) => typeof value === 'string' && !/^(?:\[\s*\]|\{\s*\})$/.test(value.trim()) ? value.trim() : ''
+  if (detail?.name === 'ZodError' && Array.isArray(detail.issues)) {
+    const issues = detail.issues.map(issue=>readable(issue?.message)).filter(Boolean)
+    return { name:detail.name, message:issues.slice(0,3).join('；') || '本轮交付未通过校验。' }
+  }
+  const message = readable(detail?.message ?? error) || '本轮执行失败，未收到可读的错误说明。'
+  const stack = error instanceof Error ? readable(error.stack) : ''
+  return { name:detail?.name || 'Error', message, ...(stack && stack !== message && {stack}) }
+}
+export type Model = Parameters<typeof wrapLanguageModel>[0]['model']
+export type ModelAccess = ReturnType<typeof modelRunner>
+type Role = 'gm' | 'writer' | 'repair'
+export function reasoningOptions(b:Binding):Parameters<Model['doGenerate']>[0]['providerOptions'] {
+  const effort=b.reasoningEffort ?? (b.thinkingOff ? 'none' : 'default')
+  if (effort==='default') return
+  if (b.provider==='google') return effort==='none' ? {google:{thinkingConfig:{thinkingBudget:0}}} : {google:{thinkingConfig:{thinkingLevel:effort}}}
+  if (b.provider==='anthropic') return effort==='none' ? {anthropic:{thinking:{type:'disabled'}}} : {anthropic:{thinking:{type:'adaptive'},effort}}
+  if (b.provider==='openai' || b.endpoint==='responses') return {openai:{reasoningEffort:effort,...(b.reasoningEffort && {forceReasoning:true})}}
+  return {compatible:{reasoningEffort:effort}}
+}
+export function modelRunner(config: Bindings, resolveModel: (b: Binding, role: Role, presetId: string) => Model = modelFor) {
+  const unsupported = new Set<string>()
+  const toolsWithoutReasoning = new Set<string>()
+  return (
+    role: Role,
+    presetId: string,
+    signal: AbortSignal,
+    emit: Emit,
+    budget: { left: number },
+    toolCallId?: string,
+  ) => {
+    const primary = role === 'gm' ? config.gm : (config.profiles?.[presetId] ?? config.writer)
+    const b = role === 'repair' ? (config.repair ?? primary) : primary
+    const key = JSON.stringify([b.provider, b.baseURL, b.model,b.endpoint ?? 'chat'])
+    const model = resolveModel(b, role, presetId)
+    const options = reasoningOptions(b)
+    const mark = { role, presetId, toolCallId, provider: model.provider === 'stage-mock' ? 'mock' : b.provider, providerId: b.providerId, model: b.model, modelId: b.model, endpoint:b.endpoint }
+    return {
+      protocol: b.provider,
+      model: wrapLanguageModel({
+        model,
+        middleware: {
+          specificationVersion: 'v3',
+          async wrapGenerate({ params }) {
+            // Retry one transport step only. Executed tools are never replayed.
+            let stepAttempts = 0
+            const hasCompatibleTools = b.provider === 'openai-compatible' && b.endpoint!=='responses' && !options && params.tools?.some(tool=>tool.type==='function')
+            let disableToolReasoning = hasCompatibleTools && toolsWithoutReasoning.has(key)
+            for (;;) {
+              signal.throwIfAborted()
+              if (budget.left <= 0) throw Error('模型尝试预算已用完')
+              budget.left--
+              stepAttempts++
+              const providerOptions = disableToolReasoning ? {compatible:{reasoningEffort:'none'}}
+                : !b.reasoningEffort && unsupported.has(key) ? undefined : options
+              emit(
+                'model_start',
+                  wire({ ...mark, attempt: stepAttempts, messages: params.prompt, providerOptions, toolChoice:params.toolChoice }),
+              )
+              try {
+                const reply = await model.doGenerate({
+                  ...params,
+                  providerOptions: providerOptions as typeof params.providerOptions,
+                })
+                signal.throwIfAborted()
+                params.abortSignal?.throwIfAborted()
+                // An upstream may echo its Authorization value in a successful text or tool call.
+                // Reject the response before it can become game state, evidence or a repair prompt.
+                if (b.apiKey) {
+                  const fields = JSON.stringify([reply.content, reply.response?.id])
+                  const marker = b.apiKey.length < 8 ? JSON.stringify(b.apiKey) : JSON.stringify(b.apiKey).slice(1, -1)
+                  if (fields.includes(marker)) throw Error('供应商回包包含连接凭据，已停止本次调用')
+                }
+                if (disableToolReasoning) toolsWithoutReasoning.add(key)
+                emit(
+                  'model_response',
+                  wire({
+                    ...mark,
+                    content: reply.content,
+                    usage: reply.usage,
+                    finishReason: reply.finishReason,
+                    responseId: reply.response?.id,
+                  }),
+                )
+                return reply
+              } catch (err) {
+                const api = APICallError.isInstance(err) ? err : undefined
+                const badOptions = !!api && [400,422].includes(api.statusCode ?? 0)
+                const response = api ? [api.message, api.responseBody].join(' ') : ''
+                const needsToolCorrection = hasCompatibleTools && !providerOptions && badOptions &&
+                  /function tools with reasoning_effort are not supported/i.test(response) &&
+                  /set reasoning_effort to ['"]none['"]/i.test(response)
+                const downgrade =
+                  !!providerOptions &&
+                  b.reasoningEffort===undefined && !disableToolReasoning && badOptions && /think|reasoning/i.test(response)
+                const limited = api?.statusCode === 429 || /"(?:code|type)"\s*:\s*"(?:no_keys|request_rate_limit_exceeded)"/.test(response)
+                // Never serialize provider headers, URLs with credentials, or request objects.
+                let error = err
+                const detail = errorDetail(err)
+                const secret = credentialFor(b)
+                if (secret && (detail.stack?.includes(secret) || detail.message.includes(secret))) {
+                  const safe = new Error(detail.message.replaceAll(secret, '[redacted]'))
+                  safe.stack = detail.stack?.replaceAll(secret, '[redacted]')
+                  error = safe
+                }
+                emit(
+                  'model_error',
+                  wire({ ...mark, error: errorDetail(error), downgrade, ...(needsToolCorrection && {retryReason:'tools_without_reasoning'}), status: api?.statusCode }),
+                )
+                if (downgrade) unsupported.add(key)
+                if (
+                  signal.aborted ||
+                  limited ||
+                  !budget.left ||
+                  stepAttempts >= 3 ||
+                  (!needsToolCorrection && !downgrade && !api?.isRetryable)
+                )
+                  throw error
+                if (needsToolCorrection) disableToolReasoning = true
+              }
+            }
+          },
+        },
+      }),
+      temperature: b.temperature,
+      maxOutputTokens: b.maxOutputTokens,
+      maxRetries: 0,
+      abortSignal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(b.timeoutMs ?? (role === 'gm' ? 600000 : 300000)),
+      ]),
+    }
+  }
+}

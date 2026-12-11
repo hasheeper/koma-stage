@@ -1,0 +1,8 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "compilerOptions": { "jsx":"react-jsx","types": ["node", "vite/client"], "paths": {
+    "ask-src/ask/debug.ts": ["../../../../../koma-image/src/ask/debug.ts"],
+    "ask-src/ask/debug-export.ts": ["../../../../../koma-image/src/ask/debug-export.ts"]
+  } },
+  "include": ["*.vue", "*.ts","reference/*.ts","reference/*.tsx"]
+}

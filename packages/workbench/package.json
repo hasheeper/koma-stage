@@ -1,0 +1,19 @@
+{
+  "name": "@koma/workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "vue-tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@koma/protocol": "workspace:*",
+    "entities": "7.0.1",
+    "hono": "5.0.0",
+    "marked": "18.1.1",
+    "vue": "^3.5.45"
+  },
+  "devDependencies": {
+    "@koma/server": "workspace:*"
+  }
+}

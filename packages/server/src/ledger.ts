@@ -1,0 +1,666 @@
+import type { ModelSettings } from './model-settings'
+import {floorDisplay,type InspectorStyle} from './inspector'
+import { type ModelAccess, errorDetail, wire } from './models'
+import { Journal, type Ticket } from './journal'
+import { runAgent, reduceMutation, type Staged } from './agent'
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import {
+  sameMount, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
+  playerMessage, publicReply, wireJson,
+  recap as recapSchema, recapEpisode, type Recap,
+  type PublicReply, type TaskEvent,
+  receipt as receiptSchema,
+  snapshot,
+  z,
+  type Command,
+  type Identity,
+  type Json,
+  type KomaApp,
+  type Receipt,
+  type Snapshot,
+  type errorCode,
+} from '@koma/protocol'
+import { branchName, canonical, hash, transaction } from './database'
+type Code = z.infer<typeof errorCode>
+export class Rejected extends Error {
+  constructor(readonly code: Code, readonly executionId?: string, cause?: unknown) {
+    super(cause instanceof Error ? cause.message : code, {cause})
+  }
+}
+const reject = (code: Code): never => {
+  throw new Rejected(code)
+}
+function historicalSource(events:ExecutionEvent[], call:string) {
+  // Retry reuses the execution ID. Only examine the attempt that actually committed.
+  const latest = events.findLastIndex(e=>e.kind==='running')
+  const matching = events.slice(Math.max(latest,0)).filter(e=>e.data && typeof e.data==='object' &&
+    !Array.isArray(e.data) && e.data.toolCallId===call)
+  const responses = matching.filter(e=>e.kind==='model_response')
+  function textOf(event:ExecutionEvent|undefined) {
+    const data = event?.data
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.content)) return
+    const parts = data.content.flatMap(p=>p && typeof p==='object' && !Array.isArray(p) &&
+      p.type==='text' && typeof p.text==='string' ? [p.text] : [])
+    if (parts.length) return parts.join('')
+  }
+  return {rawText:textOf(responses.at(-1)),
+    draft:matching.some(e=>e.kind==='format_error') ? textOf(responses[0]) : undefined}
+}
+const oldSceneRecap = z.object({quote:z.string(),note:z.string().optional(),changes:z.array(z.string())})
+const oldAnchors = recapEpisode.pick({title:true,startTurn:true,endTurn:true}).array()
+function archivedRecap(value: unknown, title: string, tracks: unknown, lines: string[]): Recap | undefined {
+  const old = oldSceneRecap.safeParse(value)
+  const anchors = oldAnchors.safeParse(tracks)
+  const xml = z.object({rawText:z.string()}).safeParse(value)
+  const overview = old.success
+    ? [old.data.quote && '> '+old.data.quote, old.data.note, ...old.data.changes].filter(Boolean).join('\n\n')
+    : xml.success ? xml.data.rawText.split(/\r?\n/u).flatMap(line=>{
+      const content = /^<(quote|summary|delta)(?: label="([^"]*)")?>(.*)<\/\1>$/u.exec(line)
+      if (!content) return []
+      const [,tag,label,value] = content
+      const text = tag === 'quote' ? '> '+value : label ? `[${label}] ${value}` : value
+      return [text]
+    }).join('\n\n') : lines.join('\n\n')
+  const episodes = anchors.success ? anchors.data.map((item,i)=>({...item,id:'archived-'+i,summary:'',deltas:[]})) : []
+  if (overview || episodes.length) return {title,overview,episodes}
+}
+function recapEvidence(evidence: Json, toolName: string) {
+  const parsed = executionEvent.array().safeParse(evidence)
+  if (!parsed.success) return
+  const events = parsed.data.slice(Math.max(0,parsed.data.findLastIndex(event=>event.kind==='running')))
+  const result = events.findLast(event=>event.kind==='tool_result' && record(event.data)?.name===toolName)
+  const returned = record(result?.data)
+  if (!returned || typeof returned.toolCallId !== 'string') return
+  const started = events.find(event=>event.kind==='tool_call' && record(event.data)?.toolCallId===returned.toolCallId)
+  const used = record(started?.data)
+  if (!used || !Object.hasOwn(used,'input')) return
+  let args = used.input
+  for (const event of events) {
+    const content = event.kind==='model_response' ? record(event.data)?.content : undefined
+    if (!Array.isArray(content)) continue
+    const output = content.map(record).find(part=>part?.type==='tool-call' && part.toolCallId===returned.toolCallId)
+    if (!output) continue
+    if (typeof output.input==='string') {
+      try { args = wireJson.parse(JSON.parse(output.input)) } catch { /* Use the recorded tool input. */ }
+    } else if (output.input !== undefined) args = output.input
+    break
+  }
+  return {tool:toolName, arguments:args, guard:returned.value}
+}
+function record(value: Json | undefined) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+}
+type Session = Identity & { revision: number; checkpointId: string; release: string; app: string }
+export class BranchQueue {
+  private tails = new Map<string, Promise<void>>()
+  run<T>(scope: string, job: () => T | Promise<T>): Promise<T> {
+    const result = (this.tails.get(scope) ?? Promise.resolve()).then(job)
+    const tail = result.then(
+      () => {},
+      () => {},
+    )
+    this.tails.set(scope, tail)
+    void tail.then(() => {
+      if (this.tails.get(scope) === tail) this.tails.delete(scope)
+    })
+    return result
+  }
+}
+export class Ledger<S> {
+  readonly queue = new BranchQueue()
+  private readonly observers = new Set<(view: Snapshot, receipt: Receipt) => void>()
+  onCommit(notify: (view: Snapshot, receipt: Receipt) => void) {
+    this.observers.add(notify)
+    return () => this.observers.delete(notify)
+  }
+  readonly journal:Journal
+  constructor(
+    readonly db: DatabaseSync,
+    readonly extension: KomaApp<S> & Pick<InspectorStyle, 'stream'> & Partial<Pick<InspectorStyle, 'actions'>>,
+    readonly release: string,
+    readonly models?: ModelAccess,
+    readonly demo=false,
+    readonly settings?: ModelSettings,
+  ) { this.journal=new Journal(db) }
+  private readonly statements = new Map<string, StatementSync>()
+  private statement(sql: string) {
+    let stmt = this.statements.get(sql)
+    if (!stmt) {
+      stmt = this.db.prepare(sql)
+      this.statements.set(sql, stmt)
+    }
+    return stmt
+  }
+  private session(id: string): Session {
+    const row = this.statement(
+      'SELECT s.id sessionId,s.mountId,s.branchId,s.mountEpoch,s.revision,s.release,s.app,b.head checkpointId FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.id=?',
+    ).get(id)
+    if (!row || row.app !== this.extension.appId || row.release !== this.release)
+      return reject('MOUNT_STALE')
+    return row as unknown as Session
+  }
+  private saveCheckpoint(
+    sessionId: string,
+    parent: string | null,
+    runStart: string | null,
+    state: S,
+    label: string,
+  ) {
+    const id = randomUUID()
+    const value = this.extension.state.parse(state)
+    const bytes = canonical(value)
+    this.statement(
+      'INSERT INTO checkpoints(id,sessionId,parent,runStart,stateJson,stateHash,label) VALUES(?,?,?,?,?,?,?)',
+    ).run(id, sessionId, parent, runStart ?? id, bytes, hash(bytes), label)
+    return id
+  }
+  readCheckpoint(id: string): S {
+    const row = this.statement(
+      'SELECT stateJson,stateHash,stateVersion FROM checkpoints WHERE id=?',
+    ).get(id)
+    if (
+      !row ||
+      row.stateVersion !== 1 ||
+      typeof row.stateJson !== 'string' ||
+      hash(row.stateJson) !== row.stateHash
+    )
+      return reject('SNAPSHOT_INVALID')
+    const state = this.extension.state.safeParse(JSON.parse(row.stateJson))
+    if (!state.success) return reject('SNAPSHOT_INVALID')
+    return state.data
+  }
+  private createBranch(sessionId: string, head: string, source?: string) {
+    const id = randomUUID()
+    const opening = source
+      ? Number(this.statement('SELECT openingNumber FROM branches WHERE id=? AND sessionId=?').get(source,sessionId)!.openingNumber)
+      : Number(this.statement('SELECT coalesce(max(openingNumber),0)+1 AS n FROM branches WHERE sessionId=?').get(sessionId)!.n)
+    const branch = source
+      ? Number(this.statement('SELECT max(branchNumber)+1 AS n FROM branches WHERE sessionId=? AND openingNumber=?').get(sessionId,opening)!.n)
+      : 0
+    this.statement('INSERT INTO branches(id,sessionId,name,head,openingNumber,branchNumber) VALUES(?,?,?,?,?,?)')
+      .run(id,sessionId,branchName(opening,branch),head,opening,branch)
+    return id
+  }
+  mount(sessionId: string, mountId: string, initial?: S) {
+    const view = transaction(this.db, () => {
+      if (!this.statement('SELECT id FROM sessions WHERE id=?').get(sessionId)) {
+        this.statement("INSERT INTO sessions(id,app,release,mountId) VALUES(?,?,?,'')").run(
+          sessionId,
+          this.extension.appId,
+          this.release,
+        )
+        const head = this.saveCheckpoint(
+          sessionId,
+          null,
+          null,
+          initial ?? this.extension.initial(),
+          '起始观测',
+        )
+        const branch = this.createBranch(sessionId,head)
+        this.statement('UPDATE sessions SET branchId=? WHERE id=?').run(branch, sessionId)
+      }
+      this.statement(
+        'UPDATE sessions SET mountId=?,mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=? AND mountId<>?',
+      ).run(mountId, sessionId, mountId)
+      return this.view(sessionId)
+    })
+    this.refresh(view)
+    return view
+  }
+  private lineage(head: string) {
+    return this.statement(
+      `WITH RECURSIVE lineage(id,label,parent,depth) AS
+      (SELECT id,label,parent,0 FROM checkpoints WHERE id=? UNION ALL SELECT c.id,c.label,c.parent,l.depth+1 FROM checkpoints c JOIN lineage l ON c.id=l.parent)
+      SELECT id,label,parent FROM lineage ORDER BY depth`,
+    ).all(head)
+  }
+  private canRestore(checkpointId:string) {
+    try { this.readCheckpoint(checkpointId); return true } catch { return false }
+  }
+  cancel(scope: Identity, executionId:string) {
+    this.current(scope)
+    const task=this.active.get(executionId)
+    if (!task || !sameMount(scope,task.scope)) return false
+    task.controller.abort(new DOMException('用户已停止本轮执行','AbortError'))
+    return true
+  }
+  private readonly active=new Map<string,{scope:Identity;controller:AbortController}>()
+  private admits(action:string) {
+    return this.extension.stream?.actions.includes(action) ?? true
+  }
+  // If the GM submitted first, item recognitions must still name its real narrative floor.
+  private joinedFloor(head:string,action:string,payload:Json) {
+    const join=this.extension.stream?.settlement
+    if(action!==join?.confirm || !payload || typeof payload!=='object' || Array.isArray(payload) || typeof payload.decisionId!=='string') return
+    const row=this.statement(`WITH RECURSIVE path(id,depth) AS (SELECT ?,0 UNION ALL SELECT parent,depth+1 FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+      SELECT f.id FROM floors f JOIN path ON path.id=f.checkpointId WHERE f.action=? AND json_extract(f.input,'$.decisionId')=? ORDER BY path.depth LIMIT 1`).get(head,join.submit,payload.decisionId)
+    return row && String(row.id)
+  }
+  history(sessionId: string) {
+    const session = this.session(sessionId)
+    const get = this.statement(
+      `SELECT f.id,f.action,f.input,f.presentation,e.receipt,e.evidence FROM floors f JOIN executions e ON e.id=f.executionId WHERE f.checkpointId=?`,
+    )
+    const join=this.extension.stream?.settlement
+    const updates=new Map<string,unknown>()
+    const legacyJoins=new Map<string,{quote:string;changes:string[]}>()
+    // Only receipts on this head's immutable path may complete an inherited GM floor.
+    if(join) {
+      const rows=this.statement(`WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+        SELECT coalesce(json_extract(e.receipt,'$.result.recap'),json_extract(e.receipt,'$.result.sceneRecap')) recap,
+          json_extract(e.receipt,'$.result.settlementFloorId') target
+        FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
+        JOIN path ON path.id=json_extract(e.receipt,'$.checkpointId')
+        WHERE e.sessionId=? AND e.status='done' AND json_extract(v.data,'$.action')=?
+          AND json_type(e.receipt,'$.result.settlementFloorId')='text'`).all(session.checkpointId,sessionId,join.confirm)
+      for (const row of rows) updates.set(String(row.target),JSON.parse(String(row.recap ?? 'null')))
+    }
+    return this.lineage(session.checkpointId).flatMap((p) => {
+      const row = get.get(p.id)
+      if (!row) return []
+      const action = String(row.action)
+      const input: Json = JSON.parse(String(row.input))
+      const stored = z.object({ display: floorDisplay, result: wireJson, turns: wireJson.array().optional() })
+        .parse(JSON.parse(String(row.presentation)))
+      const decision=input && typeof input==='object' && !Array.isArray(input) && typeof input.decisionId==='string' ? input.decisionId : undefined
+      const result=stored.result && typeof stored.result==='object' && !Array.isArray(stored.result) ? stored.result : {}
+      // Older releases recorded the two halves as separate floors. Read their committed delta in place.
+      const oldLines=stored.display.summary ?? []
+      const prefix=join?.legacyQuotePrefix
+      const shot=prefix && oldLines.find(line=>line.startsWith(prefix))
+      const historical = shot && prefix ? {quote:shot.slice(prefix.length),changes:oldLines.filter(line=>line!==shot)} : undefined
+      if(action===join?.confirm && decision && historical) legacyJoins.set(decision,historical)
+      if(!this.admits(action)) return []
+      const published = recapSchema.safeParse(result.recap)
+      const isSettlement = (action===join?.submit || action===join?.localSubmit) && !!decision
+      const recapTool = this.extension.actions?.[action]?.recapTool ?? (isSettlement ? action : undefined)
+      const isPending = isSettlement && result.awaitingConfirmation===true && !updates.has(String(row.id))
+      const archived = isSettlement
+        ? updates.get(String(row.id)) ?? legacyJoins.get(decision!) ?? result.recap ?? result.sceneRecap ?? historical
+        : result.recap
+      const recap = isPending ? undefined : published.success ? published.data
+        : recapTool && (archived || (!isSettlement && oldLines.length)) ? archivedRecap(
+          archived, isSettlement ? '场后复盘' : stored.display.label, result.episodes ?? result.tracks, isSettlement ? [] : oldLines,
+        ) : undefined
+      if (isSettlement) legacyJoins.delete(decision!)
+      const receipt = receiptSchema.parse(JSON.parse(String(row.receipt)))
+      // An old option index addresses choices in the input checkpoint, never today's scene.
+      if (!stored.display.playerOrigin && p.parent) {
+        const player = this.describe(String(p.parent), {action, payload: input, clientRequestId: receipt.clientRequestId})
+        if (player) Object.assign(stored.display, {playerOrigin: player.playerOrigin, text: player.text})
+      }
+      const outputs: PublicReply[] = []
+      const pages: WriterPage[] = []
+      const evidence: Json = row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId))
+      const recapSource = recap && recapTool ? recapEvidence(evidence,recapTool) : undefined
+      for (const item of stored.turns ?? []) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'value')) continue
+        // v0.4 Writer floors predate the publication tag; their committed value was the scene.
+        const publication = item.publication === undefined ? {scope: 'scene', format: 'json'} : item.publication
+        if (!publication || typeof publication !== 'object' || Array.isArray(publication) || typeof publication.format !== 'string') continue
+        if (item.page) pages.push(writerPage.parse(item.page))
+        else if (publication.scope === 'scene' && this.extension.agent?.displayReading && typeof item.presetId === 'string') {
+          const blocks = this.extension.agent.displayReading(item.presetId, item.value)
+          if (blocks.length) {
+            const toolCallId=String(item.toolCallId ?? '')
+            const events=executionEvent.array().safeParse(evidence)
+            pages.push({blocks,toolCallId,...(events.success && toolCallId ? historicalSource(events.data,toolCallId) : {})})
+          }
+        }
+        outputs.push(publicReply.parse({scope: publication.scope, [publication.format]: item.value}))
+      }
+      if (!stored.turns?.length && stored.display.response !== undefined)
+        outputs.push({scope: 'scene', text: stored.display.response})
+      return [{
+        id: String(row.id), checkpointId: String(p.id), canFork: this.canRestore(String(p.id)),
+        action, input, presentation: {...stored, outputs, pages, ...(recap && {recap}), ...(recapSource && {recapSource})}, receipt,
+        evidence,
+      }]
+
+    })
+  }
+  executions(sessionId: string, branchId: string) {
+    const rows = this.journal.list(sessionId, branchId)
+    if (!this.extension.describePlayer) return rows
+    let lineage: Set<string> | undefined
+    for (const row of rows) {
+      const first = row.events[0]
+      if (first?.kind !== 'running' || !first.data || typeof first.data !== 'object' || Array.isArray(first.data) ||
+          Object.hasOwn(first.data, 'player') || row.status === 'done') continue
+      const {action, expectedCheckpointId, payload} = first.data
+      if (typeof action !== 'string' || typeof expectedCheckpointId !== 'string' || payload === undefined) continue
+      if (!lineage) {
+        const branch = this.statement('SELECT head FROM branches WHERE sessionId=? AND id=?').get(sessionId, branchId)
+        lineage = new Set(branch ? this.lineage(String(branch.head)).map(p => String(p.id)) : [])
+      }
+      if (!lineage.has(expectedCheckpointId)) continue
+      const player = this.describe(expectedCheckpointId, {action, payload, clientRequestId: first.clientRequestId})
+      if (player) first.data = {...first.data, player}
+    }
+    return rows
+  }
+  view(sessionId: string): Snapshot {
+    const session = this.session(sessionId)
+    const state = this.readCheckpoint(session.checkpointId)
+    return snapshot.parse({
+      ...session,
+      viewSchemaVersion: 1,
+      view: this.extension.projectView(state),
+      activeZone: zoneRef.nullable().parse(this.extension.activeZone?.(state) ?? null),
+      branches: this.statement('SELECT id,name FROM branches WHERE sessionId=? ORDER BY openingNumber,branchNumber').all(
+        sessionId,
+      ),
+      checkpoints: this.lineage(session.checkpointId),
+    })
+  }
+  lookup(identity: Identity, source: string, request: string) {
+    this.current(identity)
+    const row = this.statement(
+      "SELECT receipt FROM executions WHERE sessionId=? AND branchId=? AND clientRequestId=? AND status='done'",
+    ).get(identity.sessionId, source, request)
+    return row ? { ...receiptSchema.parse(JSON.parse(String(row.receipt))), replayed: true } : null
+  }
+  private current(scope: Identity) {
+    const current = this.session(scope.sessionId)
+    if (!sameMount(current, scope)) return reject('MOUNT_STALE')
+    return current
+  }
+  private checkHead(scope:Identity, head:string) {
+    const current=this.current(scope)
+    if (current.checkpointId!==head) return reject('HEAD_STALE')
+    return current
+  }
+  async replayExecution(scope:Identity & {expectedCheckpointId:string; clientRequestId:string}, executionId:string, operation:'retry'|'reroll') {
+    const initial=this.current(scope)
+    const row=this.statement(`SELECT e.branchId,e.status,v.data,f.checkpointId,c.parent
+      FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
+      LEFT JOIN floors f ON f.executionId=e.id LEFT JOIN checkpoints c ON c.id=f.checkpointId
+      WHERE e.id=? AND e.sessionId=?`).get(executionId,scope.sessionId)
+    if (!row) return reject('INVALID_ACTION')
+    const original=z.object({action:z.string(),payload:wireJson,expectedCheckpointId:z.string()}).parse(JSON.parse(String(row.data)))
+    const {action,payload}=original
+    if (operation==='retry') {
+      if (row.branchId!==initial.branchId || !['failed','cancelled'].includes(String(row.status)) || !this.admits(action)) return reject('INVALID_ACTION')
+      const pending=this.extension.agent?.pending?.(this.readCheckpoint(initial.checkpointId))
+      const background = action===this.extension.stream?.settlement?.submit && pending?.decisionId === record(payload)?.decisionId
+      const saved=this.lookup(scope,scope.branchId,scope.clientRequestId)
+      if (saved) return {receipt:saved,snapshot:this.view(scope.sessionId)}
+      this.checkHead(scope,scope.expectedCheckpointId)
+      if (background) {
+        const snapshot=this.view(scope.sessionId)
+        this.refresh(snapshot)
+        return {snapshot}
+      }
+      if (original.expectedCheckpointId!==initial.checkpointId || this.extension.internalActions?.includes(action)) return reject('HEAD_STALE')
+      return this.execute({...scope,action,payload})
+    }
+    this.checkHead(scope,scope.expectedCheckpointId)
+    if (row.status!=='done' || row.checkpointId!==initial.checkpointId || typeof row.parent!=='string' || !this.extension.actions?.[action]?.reroll)
+      return reject('INVALID_ACTION')
+    const {snapshot}=await this.execute({...scope,clientRequestId:'reroll/'+scope.clientRequestId,action:'fork',payload:{sourceCheckpointId:row.parent}})
+    return this.execute({...snapshot,expectedCheckpointId:row.parent,clientRequestId:scope.clientRequestId,action,payload})
+  }
+  returnBeforeEntry(c:Command) {
+    const {openingAction}=z.strictObject({openingAction:z.string()}).parse(c.payload)
+    const entryAction=this.extension.actions?.[openingAction]?.entryAction
+    const head=this.checkHead(c,c.expectedCheckpointId)
+    const entry=this.statement('SELECT f.action,c.parent FROM floors f JOIN checkpoints c ON c.id=f.checkpointId WHERE f.checkpointId=?').get(head.checkpointId)
+    if (!entryAction || entry?.action!==entryAction || typeof entry.parent!=='string') return reject('INVALID_ACTION')
+    return this.execute({...c,action:'fork',payload:{sourceCheckpointId:entry.parent}})
+  }
+  private readonly inFlight = new Map<string, {
+    fingerprint: string
+    result: Promise<{receipt: Receipt; snapshot: Snapshot}>
+  }>()
+  private readonly activeCommands = new Set<string>()
+  async execute(c: Command) {
+    const head = this.current(c).checkpointId
+    const key = canonical([c.sessionId, c.branchId, c.mountId, c.mountEpoch, c.clientRequestId])
+    const fingerprint = canonical([c.action, c.payload, c.expectedCheckpointId])
+    const pending = this.inFlight.get(key)
+    if (pending) {
+      if (pending.fingerprint !== fingerprint) return reject('REQUEST_CONFLICT')
+      const completed = await pending.result
+      return {...completed, receipt: {...completed.receipt, replayed: true}}
+    }
+    if (head!==c.expectedCheckpointId && !this.extension.agent?.joinedActions?.includes(c.action) &&
+      !this.statement('SELECT 1 FROM executions WHERE sessionId=? AND branchId=? AND clientRequestId=?').get(c.sessionId,c.branchId,c.clientRequestId))
+      return reject('HEAD_STALE')
+    const sameCommand = canonical([c.sessionId,c.branchId,c.mountId,c.mountEpoch,fingerprint])
+    if (this.activeCommands.has(sameCommand)) return reject('UNAVAILABLE')
+    this.activeCommands.add(sameCommand)
+    const result = this.start(c)
+    this.inFlight.set(key, {fingerprint,result})
+    try {
+      return await result
+    } finally {
+      this.inFlight.delete(key)
+      this.activeCommands.delete(sameCommand)
+    }
+  }
+  private describe(checkpoint: string, event: TaskEvent) {
+    if (!this.extension.describePlayer) return
+    // Origin is optional metadata. A malformed command still gets its durable failure.
+    try {
+      const player = this.extension.describePlayer(this.readCheckpoint(checkpoint), event)
+      if (player) return playerMessage.parse(player)
+    } catch {
+      // The authoritative reducer or CAS still validates the command and reports its own error.
+      return undefined
+    }
+  }
+  private async start(c:Command, background=false, join?: (s:S)=>boolean) {
+    const binding=this.settings?.capture()
+    const models=binding?.models ?? this.models
+    const ticket=this.journal.begin(c,reject,binding && {mode:binding.mode,revision:binding.revision}, () => {
+      if (background || !this.extension.describePlayer) return
+      const head = this.current(c).checkpointId
+      if (head === c.expectedCheckpointId || this.lineage(head).some(p => p.id === c.expectedCheckpointId))
+        return this.describe(c.expectedCheckpointId, c)
+    })
+    if ('replayed' in ticket) return {receipt:ticket,snapshot:this.view(c.sessionId)}
+    const key=c.sessionId+'/'+c.branchId
+    const controller=new AbortController()
+    this.active.set(ticket.executionId,{scope:c,controller})
+    try {
+      if (['switch','fork','resetRun'].includes(c.action)) return this.commit(ticket)
+      if (join) return await this.queue.run(key,()=>this.commit(ticket,join))
+      if (background) return await this.perform(ticket,models,true)
+      return await this.queue.run(key,()=>this.perform(ticket,models))
+    } catch (error) {
+      const code:Code=error instanceof Rejected ? error.code : controller.signal.aborted ? 'CANCELLED' :
+        error instanceof Error && error.name==='AbortError' ? 'CANCELLED' :
+        error instanceof Error && error.name==='ZodError' ? 'INVALID_ACTION' : 'UNAVAILABLE'
+      const status=code==='CANCELLED'||code==='MOUNT_STALE'?'cancelled':'failed'
+      const event=transaction(this.db,()=>this.journal.finish(ticket,status,wire({code,error:errorDetail(error)})))
+      this.journal.publish(event)
+      throw new Rejected(code,ticket.executionId,error)
+    } finally {this.active.delete(ticket.executionId)}
+  }
+  private readonly jobs = new Set<string>()
+  private readonly errors = new Map<string, {scope:Identity; decisionId:string; executionId?:string}>()
+  private readonly pendingObservers = new Set<(scope:Identity, decisionId:string, executionId?:string)=>void>()
+  onPendingFailure(notify:(scope:Identity, decisionId:string, executionId?:string)=>void) {
+    this.pendingObservers.add(notify)
+    return () => this.pendingObservers.delete(notify)
+  }
+  pendingFailure(s:Identity) {
+    const error=this.errors.get(s.sessionId)
+    return error && sameMount(s,error.scope) ? error : undefined
+  }
+  pendingError(sessionId: string) { return this.pendingFailure(this.session(sessionId))?.decisionId }
+  private refresh(s: Snapshot) {
+    for (const {controller,scope} of this.active.values())
+      if (scope.sessionId===s.sessionId && !sameMount(scope,s)) controller.abort()
+    if ((!this.settings && !this.models) || !this.extension.agent?.pending) return
+    const state=this.readCheckpoint(s.checkpointId)
+    const next=this.extension.agent.pending(state)
+    if (!next) { this.errors.delete(s.sessionId); return }
+    const key=JSON.stringify([s.sessionId,s.branchId,s.mountEpoch,next.decisionId])
+    if (this.jobs.has(key)) return
+    this.errors.delete(s.sessionId)
+    this.jobs.add(key)
+    const clientRequestId='background/'+next.decisionId
+    const first=this.statement(`SELECT v.data FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
+      WHERE e.sessionId=? AND e.branchId=? AND e.clientRequestId=?`).get(s.sessionId,s.branchId,clientRequestId)
+    const expectedCheckpointId=first?String(JSON.parse(String(first.data)).expectedCheckpointId):s.checkpointId
+    const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:{decisionId:next.decisionId}}
+    void this.start(c,true).then(() => this.jobs.delete(key), error => {
+      this.jobs.delete(key)
+      if (!this.db.isOpen) return
+      const current=this.session(s.sessionId)
+      if (!sameMount(current,s) || this.extension.agent?.pending?.(this.readCheckpoint(current.checkpointId))?.decisionId!==next.decisionId) return
+      const executionId=error instanceof Rejected ? error.executionId : undefined
+      const scope={sessionId:s.sessionId,branchId:s.branchId,mountId:s.mountId,mountEpoch:s.mountEpoch}
+      this.errors.set(s.sessionId,{scope,decisionId:next.decisionId,executionId})
+      for(const notify of this.pendingObservers) notify(scope,next.decisionId,executionId)
+    })
+  }
+  private async perform(ticket:Ticket, models:ModelAccess|undefined, background=false) {
+    const c=ticket.command
+    const controller=this.active.get(ticket.executionId)!.controller
+    const head=this.current(c).checkpointId
+    controller.signal.throwIfAborted()
+    if (!models && this.extension.requiresModels?.includes(c.action)) return reject('UNAVAILABLE')
+    const n=this.extension.agent
+    const id = n?.joinedActions?.includes(c.action) && c.payload && typeof c.payload==='object' &&
+      !Array.isArray(c.payload) && typeof c.payload.decisionId==='string' ? c.payload.decisionId : undefined
+    const join = id ? (s:S)=> n?.decision?.(s)===id : undefined
+    if (head!==c.expectedCheckpointId && (!join || !this.lineage(head).some(p=>p.id===c.expectedCheckpointId) ||
+      !join(this.readCheckpoint(head)) || !join(this.readCheckpoint(c.expectedCheckpointId)))) return reject('HEAD_STALE')
+    const state=this.readCheckpoint(head)
+    const event={action:c.action,payload:c.payload,clientRequestId:c.clientRequestId}
+    const policy=n?.dispatch(state,event) ?? {lane:'reducer' as const}
+    this.journal.event(ticket,'dispatch',wire(policy))
+    if (policy.lane==='reducer') return this.commit(ticket,join)
+    if (!models && !(this.demo && policy.lane==='direct_writer')) return reject('UNAVAILABLE')
+    {
+      const staged=await runAgent(this.extension,state,event,policy,models,controller.signal,
+        (kind,data)=>this.journal.event(ticket,kind,data))
+      const persist=()=>{
+        controller.signal.throwIfAborted()
+        return this.commit(ticket,join,staged,head)
+      }
+      return background ? await this.queue.run(c.sessionId+'/'+c.branchId,persist) : persist()
+    }
+  }
+  // Server-owned continuations may follow a sibling action for this exact decision.
+  // The original envelope and fingerprint remain immutable across retries.
+  continueDecision(c: Command, decisionId: string, readDecision: (state: S) => string | null) {
+    this.current(c)
+    return this.start(c,false,(s)=>!!decisionId && readDecision(s)===decisionId)
+  }
+  private commit(ticket:Ticket, mayFollow?: (state:S)=>boolean, staged?:Staged<S>, sourceHead?:string) {
+    const c=ticket.command
+    const result = transaction(this.db, () => {
+      const current = this.current(c)
+      const head = current.checkpointId
+      const state = this.readCheckpoint(head)
+      if (mayFollow) {
+        if (!mayFollow(state)) return reject('HEAD_STALE')
+        if (
+          head !== c.expectedCheckpointId &&
+          (!this.lineage(head).some((p) => p.id === c.expectedCheckpointId) ||
+            !mayFollow(this.readCheckpoint(c.expectedCheckpointId)))
+        )
+          return reject('HEAD_STALE')
+      } else if (head !== c.expectedCheckpointId) return reject('HEAD_STALE')
+      const control = ['fork', 'switch', 'resetRun'].includes(c.action)
+      const admitted=this.admits(c.action)
+      const reservedFloor = !control && admitted && this.extension.floorActions?.includes(c.action) ? randomUUID() : undefined
+      const sourceFloor=reservedFloor ?? this.joinedFloor(head,c.action,c.payload)
+      let outcome = control ? null : staged?.outcome ?? this.extension.apply(state,c.action,c.payload,sourceFloor,undefined,c.clientRequestId)
+      if (staged && sourceHead!==head) {
+        let rebased=state
+        for(const mutation of staged.mutations) {
+          outcome=reduceMutation(this.extension,rebased,mutation,c,staged.floorId)
+          rebased=outcome.state
+        }
+      }
+      if (reservedFloor && outcome?.kind && outcome.kind !== 'commit') return reject('INVALID_ACTION')
+      const executionId = ticket.executionId
+      let checkpointId = head,
+        floorId: string | null = null
+      if (control || outcome?.kind === 'reset') {
+        const p = z
+          .object({ sourceCheckpointId: z.string().optional(), branchId: z.string().optional() })
+          .parse(c.payload)
+        let branchId = p.branchId
+        if (c.action === 'switch') {
+          const target = this.statement('SELECT head FROM branches WHERE id=? AND sessionId=?').get(
+            branchId ?? '',
+            c.sessionId,
+          )
+          if (!target) return reject('INVALID_ACTION')
+          checkpointId = String(target.head)
+        } else if (outcome?.kind === 'reset') {
+          checkpointId = this.saveCheckpoint(c.sessionId,null,null,outcome.state,'起始观测')
+          branchId = this.createBranch(c.sessionId,checkpointId)
+        } else {
+          const start = this.statement('SELECT runStart FROM checkpoints WHERE id=?').get(head)!
+          checkpointId = c.action === 'fork' ? (p.sourceCheckpointId ?? head) : String(start.runStart)
+          if (!this.lineage(head).some((p) => p.id === checkpointId)) return reject('INVALID_ACTION')
+          branchId = this.createBranch(c.sessionId,checkpointId,c.branchId)
+        }
+        if (c.action === 'fork') this.db.prepare(`
+          INSERT INTO branch_public_reads(branchId,executionId)
+          WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+          SELECT ?,e.id FROM executions e WHERE e.sessionId=? AND e.status='done'
+            AND json_array_length(e.receipt,'$.publicReplies')>0 AND json_type(e.receipt,'$.floorId')='null'
+            AND json_extract(e.receipt,'$.checkpointId') IN path
+            AND (e.branchId=? OR e.id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?))
+        `).run(checkpointId,branchId!,c.sessionId,c.branchId,c.branchId)
+        this.statement(
+          'UPDATE sessions SET branchId=?,mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=?',
+        ).run(branchId!, c.sessionId)
+      } else if (outcome && outcome.kind !== 'read') {
+        const start = String(
+          this.statement('SELECT runStart FROM checkpoints WHERE id=?').get(head)!.runStart,
+        )
+        checkpointId = this.saveCheckpoint(
+          c.sessionId,
+          head,
+          outcome.runStart ? null : start,
+          outcome.state,
+          outcome.display?.label ?? c.action,
+        )
+        if(admitted) {
+          floorId = staged?.floorId ?? reservedFloor ?? randomUUID()
+          this.statement('INSERT INTO floors(id,branchId,checkpointId,action,input,presentation,executionId) VALUES(?,?,?,?,?,?,?)')
+            .run(floorId,c.branchId,checkpointId,c.action,canonical(c.payload),
+              JSON.stringify({display:{label:c.action,...outcome.display,...ticket.player},result:outcome.result,
+                ...(staged?.presentations.length && {turns:staged.presentations})}),executionId)
+        }
+        if (
+          this.statement('UPDATE branches SET head=? WHERE id=? AND sessionId=? AND head=?').run(
+            checkpointId,
+            c.branchId,
+            c.sessionId,
+            head,
+          ).changes !== 1
+        )
+          return reject('HEAD_STALE')
+        this.statement('UPDATE sessions SET revision=revision+1 WHERE id=?').run(c.sessionId)
+      }
+      const receipt: Receipt = {
+        clientRequestId: c.clientRequestId,
+        executionId,
+        checkpointId,
+        floorId,
+        replayed: false,
+        result: outcome?.result ?? null,
+        ...(staged?.publicReplies.length && {publicReplies: staged.publicReplies}),
+      }
+      const event=this.journal.finish(ticket,'done',wire(receipt),receipt)
+      return {receipt,snapshot:this.view(c.sessionId),event}
+    })
+    this.journal.publish(result.event)
+    for (const notify of this.observers) {
+      try { notify(result.snapshot,result.receipt) } catch (error) { console.error('视图订阅推送失败',error) }
+    }
+    // A failure scheduling subsequent work cannot invalidate a committed receipt.
+    try { this.refresh(result.snapshot) } catch (error) { console.error('检查后续任务失败',error) }
+    return {receipt:result.receipt,snapshot:result.snapshot}
+  }
+}

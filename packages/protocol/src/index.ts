@@ -1,0 +1,242 @@
+import { z } from 'zod'
+import { assemblyEntry, type WriterAssembly } from './preset'
+import {loreBook,loreRef,type LoreCatalog} from './lorebook'
+export * from './lorebook'
+export * from './lore-project'
+export * from './preset'
+export * from './recap'
+export { z }
+const jsonSchema = z.json()
+// Preserve all own JSON keys, including numeric strings, for command fingerprints.
+export const wireJson = z.custom<Json>((value) => jsonSchema.safeParse(value).success)
+const id = z.string().min(1)
+export const zoneRef = z.object({ zoneId: id, title: id, zoneTurn: z.int().nonnegative() })
+export type ZoneRef = z.infer<typeof zoneRef>
+export const zoneInjection = z.object({ turn: z.int().positive(), text: id })
+export const zoneState = zoneRef.extend({ injections: zoneInjection.array(), activeLore:loreRef.extend({turn:z.int().positive()}).array().optional() })
+export type ZoneState = z.infer<typeof zoneState>
+const role = z.enum(['system', 'user', 'assistant'])
+export const stageDeck = z.object({
+  layers: z.array(z.object({id, label: id, role, placement: id, template: z.string(), enabled: z.boolean()})),
+  lore: z.array(z.object({id, label: id, text: z.string()})),
+  injections: zoneInjection.array(),
+})
+export type StageDeck = z.infer<typeof stageDeck>
+export const readingBlock = z.object({speaker: id.optional(), text: z.string(), cues: z.record(id, z.string())})
+export type ReadingBlock = z.infer<typeof readingBlock>
+export const writerPage = z.object({
+  toolCallId: id, blocks: readingBlock.array().min(1), deck: stageDeck.optional(),
+  loreBooks:loreBook.array().optional(), loreRevision:z.string().optional(),
+  entries: assemblyEntry.array().optional(), fullRaw: z.string().optional(),
+  rawText: z.string().optional(), draft: z.string().optional(),
+  contextSeq: z.int().positive().optional(), repairSeqs: z.array(z.int().positive()).optional(),
+})
+export type WriterPage = z.infer<typeof writerPage>
+export const identity = z.object({
+  mountId: id,
+  sessionId: id,
+  branchId: id,
+  mountEpoch: z.int().positive(),
+})
+export type Identity = z.infer<typeof identity>
+export const capabilities = z.object({
+  inspector: z.boolean(),
+  manualSaves: z.boolean(),
+  aiSettings: z.boolean(),
+})
+export const snapshot = identity.extend({
+  revision: z.int().nonnegative(),
+  checkpointId: id,
+  viewSchemaVersion: z.literal(1),
+  view: wireJson,
+  activeZone: zoneRef.nullable().optional(),
+  branches: z.array(z.object({ id, name: id })),
+  checkpoints: z.array(z.object({ id, label: id })),
+})
+export type Snapshot = z.infer<typeof snapshot>
+export const hello = z.object({ type: z.literal('hello'), versions: z.array(z.int()), mountId: id })
+export const init = snapshot.extend({
+  type: z.literal('init'),
+  version: z.literal(1),
+  appId: id,
+  release: id,
+  resourceRoot: id,
+  capabilities,
+})
+export const command = identity.extend({
+  clientRequestId: id,
+  expectedCheckpointId: id,
+  action: id,
+  payload: wireJson,
+})
+export type Command = z.infer<typeof command>
+const scope = z.enum(['agent', 'scene'])
+export const publicReply = z.union([
+  z.strictObject({ scope, json: wireJson }),
+  z.strictObject({ scope, text: z.string() }),
+  z.strictObject({ scope, markdown: z.string() }),
+])
+export type PublicReply = z.infer<typeof publicReply>
+export type ReplyFormat = 'json' | 'text' | 'markdown'
+export const playerOrigin = z.strictObject({
+  method: z.enum(['free_text', 'option', 'action']).optional(),
+  channel: z.strictObject({ id, label: id }).optional(),
+}).refine(origin => !!(origin.method || origin.channel))
+export type PlayerOrigin = z.infer<typeof playerOrigin>
+export const playerMessage = z.strictObject({ text: z.string(), playerOrigin })
+export type PlayerMessage = z.infer<typeof playerMessage>
+export const receipt = z.object({
+  clientRequestId: id,
+  executionId: id,
+  checkpointId: id,
+  floorId: id.nullable(),
+  replayed: z.boolean(),
+  result: wireJson,
+  publicReplies: publicReply.array().optional(),
+})
+export type Receipt = z.infer<typeof receipt>
+export const errorCode = z.enum([
+  'VERSION',
+  'MOUNT_STALE',
+  'HEAD_STALE',
+  'REQUEST_CONFLICT',
+  'SNAPSHOT_INVALID',
+  'INVALID_ACTION',
+  'CANCELLED',
+  'UNAVAILABLE',
+])
+export const failure = z.object({ code: errorCode, retryable: z.boolean(), checkpointId: id.optional(), executionId: id.optional() })
+const surfaceRetry = identity.extend({
+  type: z.literal('ui.surface.retry'), executionId: id, requestId: id, action: id,
+  phase: z.enum(['start','end']), outcome: z.object({receipt:receipt.optional(),error:failure.optional()}).optional(),
+})
+export const push = snapshot.extend({
+  type: z.enum(['commit', 'replace']),
+  completed: receipt.optional(),
+})
+export const down = z.discriminatedUnion('type', [
+  push,
+  identity.extend({ type: z.literal('receipt'), receipt }),
+  identity.extend({ type: z.literal('error'), clientRequestId: id, error: failure }),
+  identity.extend({ type: z.literal('ui.surface.restoreFocus') }),
+  identity.extend({ type: z.literal('ui.inspector.configured'), requestId: id }),
+  surfaceRetry,
+])
+export const up = z.discriminatedUnion('type', [
+  command.extend({ type: z.literal('command') }),
+  identity.extend({ type: z.literal('ready') }),
+  identity.extend({ type: z.literal('ui.inspector.toggle') }),
+  identity.extend({ type: z.literal('ui.inspector.configure'), requestId: id }),
+])
+export function sameMount(a: Identity, b: Identity) {
+  return (
+    a.mountId === b.mountId &&
+    a.sessionId === b.sessionId &&
+    a.branchId === b.branchId &&
+    a.mountEpoch === b.mountEpoch
+  )
+}
+export function inspectorKey(e: KeyboardEvent, mac: boolean) {
+  return (
+    e.code === 'Backslash' &&
+    (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.repeat &&
+    !e.isComposing &&
+    e.keyCode !== 229 &&
+    !e.defaultPrevented &&
+    !e
+      .composedPath()
+      .some(
+        (t) => t instanceof HTMLElement && (t.isContentEditable || t.matches('input,textarea,select')),
+      )
+  )
+}
+export const manifest = z.object({
+  appId: id,
+  release: id,
+  protocolVersion: z.literal(1),
+  viewSchemaVersion: z.literal(1),
+  entries: z.object({
+    surface: id,
+    lorebooks:id.optional(),
+    shared: z.record(id, z.string().regex(/^[0-9a-f]{64}$/)).optional(),
+    server: z.object({ path: id, sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
+  }),
+})
+export type Manifest = z.infer<typeof manifest>
+export type Json = z.core.util.JSONType
+export type Outcome<S> = {
+  state: S
+  result: Json
+  kind?: 'read' | 'commit' | 'reset'
+  runStart?: boolean
+  display?: { label: string; text?: string; response?: string; zone?: ZoneRef }
+}
+
+export const writerCall = z.strictObject({
+  presetId: id, mode: id, brief: z.json(), decision: id,
+})
+export type WriterCall = z.infer<typeof writerCall>
+export type TaskEvent = Pick<Command, 'action' | 'payload' | 'clientRequestId'>
+export type DispatchPolicy =
+  | { lane: 'reducer' }
+  | { lane: 'direct_writer'; writer: WriterCall }
+  | { lane: 'agent'; task: string; tools: readonly string[]; stopAfter?: string; maxSteps: number; publishFinal?: true | ReplyFormat }
+export type Mutation = { action: string; payload: Json; prepared?: Json }
+export type ToolOutput = { value: Json; mutation?: Mutation }
+export interface GameTool<S> {
+  description: string
+  schema: z.ZodObject
+  execute(state: S, input: Record<string, unknown>, event: TaskEvent, catalog?:LoreCatalog): ToolOutput
+}
+export interface WriterPreset extends WriterAssembly {
+  /** Authored response for an explicitly launched network-free demo. */
+  demoRaw?: string
+  publication?: { scope: PublicReply['scope']; format: ReplyFormat }
+  decode(raw: string): ToolOutput
+}
+export interface AgentExtension<S> {
+  skill: string
+  dispatch(state: S, event: TaskEvent): DispatchPolicy
+  projectContext(state: S, event: TaskEvent): Json
+  projectWriter(state: S, event: TaskEvent, call: WriterCall, catalog?:LoreCatalog): WriterPreset
+  displayReading?(presetId: string, value: Json): ReadingBlock[]
+  writerSchema?: typeof writerCall | z.ZodObject
+  tools: Record<string, GameTool<S>>
+  pending?(state: S): {action: string; decisionId: string} | undefined
+  decision?(state: S): string | undefined
+  joinedActions?: readonly string[]
+}
+export const executionEventKind = z.enum([
+  'running', 'dispatch', 'writer_request', 'writer_response', 'model_start', 'model_response', 'model_error', 'format_error',
+  'tool_call', 'tool_result', 'tool_error', 'writer_result', 'done', 'failed', 'cancelled',
+])
+export type EventKind = z.infer<typeof executionEventKind>
+export const executionEvent = identity.extend({
+  executionId: id, clientRequestId: id, seq: z.int().positive(), at: z.number(),
+  kind: executionEventKind, data: wireJson,
+})
+export type ExecutionEvent = z.infer<typeof executionEvent>
+export interface KomaApp<S> {
+  readLoreCatalog?():LoreCatalog
+  appId: string
+  initial(): S
+  state: z.ZodType<S>
+  projectView(state: S): unknown
+  activeZone?(state: S): ZoneRef | null
+  /** Successful actions in this list always materialize a floor in the calling transaction. */
+  floorActions?: readonly string[]
+  /** Only server-side callers may submit these actions. */
+  internalActions?: readonly string[]
+  /** These actions require an active model runner, including any entry that spends resources. */
+  requiresModels?: readonly string[]
+  /** Resolve only the original player command. Automated continuations return undefined. */
+  describePlayer?(state: S, event: TaskEvent): PlayerMessage | undefined
+  agent?: AgentExtension<S>
+  apply(state: S, action: string, payload: Json, floorId?: string, prepared?: Json, requestId?: string): Outcome<S>
+}
+export function defineKomaApp<S>(app: KomaApp<S>) {
+  return app
+}

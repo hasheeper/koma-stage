@@ -1,0 +1,35 @@
+/* Stage integration adjustments for the three reported areas. All controls remain RP controls. */
+.rp-root .branch-map-tools .ui-icon-button svg.ui-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rp-root .session-record .list-item {
+  row-gap: 3px;
+  padding-block: 6px;
+}
+.rp-root .session-record .item-title { line-height: 17px; }
+.rp-root .session-record .item-meta {
+  line-height: 13px;
+  color: var(--ui-text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.rp-root .session-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 12px;
+}
+.rp-root .session-entry + .session-entry { border-top: 1px solid var(--ui-border-section); }
+.rp-root .session-entry .records-hub-row { grid-template-columns: minmax(0, 1fr); }
+.rp-root .branch-workspace-grid {
+  flex: 1 0 auto;
+  grid-template-rows: minmax(238px, 1fr) max-content;
+}
+.rp-root .branch-workspace-view .records-hub-shell { min-height: min-content; }
+.rp-root .branch-management-scroll { overflow: visible; flex: none; }
+.rp-root .branch-management-footer { margin-top: auto; }
+.rp-root .branch-map-viewport { flex: 1; min-height: 190px; }

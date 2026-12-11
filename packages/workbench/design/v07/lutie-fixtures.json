@@ -1,0 +1,117 @@
+{
+  "whisper": {
+    "text": "我听到了。窗上的水纹还在动。",
+    "expression": "curious",
+    "glow": "steady",
+    "water": "none",
+    "glassTouch": false
+  },
+  "opening": {
+    "kind": "continue",
+    "beats": [
+      {
+        "speaker": "inner",
+        "text": "我把浅杯推到光里。杯底那圈琥珀色的亮纹，慢慢爬上桌沿。",
+        "expression": "calm"
+      },
+      {
+        "speaker": "lutie",
+        "text": "咦，它也会走路？",
+        "expression": "curious"
+      },
+      {
+        "speaker": "inner",
+        "text": "她伸出两根手指，在亮纹前面搭了一扇小门。",
+        "expression": "calm",
+        "choices": [
+          {
+            "label": "把杯子再挪一点。",
+            "hint": "看看光的落点"
+          },
+          {
+            "label": "道别，合上手记",
+            "hint": "陪她回去休息",
+            "intent": "close"
+          }
+        ]
+      }
+    ]
+  },
+  "reflection": {
+    "kind": "continue",
+    "beats": [
+      {
+        "speaker": "inner",
+        "text": "杯子又挪了半寸。那道光从她指间钻过去，停在盘子边。",
+        "expression": "calm"
+      },
+      {
+        "speaker": "lutie",
+        "text": "这回我没拦它。",
+        "expression": "curious"
+      },
+      {
+        "speaker": "inner",
+        "text": "她收回手，却把那扇小门的位置空了出来。",
+        "expression": "calm",
+        "choices": [
+          {
+            "label": "把杯子再挪一点。",
+            "hint": "看看光的落点"
+          },
+          {
+            "label": "道别，合上手记",
+            "hint": "陪她回去休息",
+            "intent": "close"
+          }
+        ]
+      }
+    ]
+  },
+  "retry": {
+    "kind": "continue",
+    "beats": [
+      {
+        "speaker": "inner",
+        "text": "露缇顺着你指的方向，把盘子转过一点。",
+        "expression": "calm"
+      },
+      {
+        "speaker": "lutie",
+        "text": "在这儿。你看，它贴着边走。",
+        "expression": "curious"
+      },
+      {
+        "speaker": "inner",
+        "text": "她停下手，让那一线亮光静静留在盘沿。",
+        "expression": "calm",
+        "choices": [
+          {
+            "label": "把杯子再挪一点。",
+            "hint": "看看光的落点"
+          },
+          {
+            "label": "道别，合上手记",
+            "hint": "陪她回去休息",
+            "intent": "close"
+          }
+        ]
+      }
+    ]
+  },
+  "closing": {
+    "kind": "close",
+    "beats": [
+      {
+        "speaker": "lutie",
+        "text": "明天再来看它，好吗？",
+        "expression": "calm"
+      }
+    ],
+    "settlement": null,
+    "snapshotQuote": "明天再来看它，好吗？",
+    "journal": {
+      "entry": "她把杯子留在原处。"
+    }
+  }
+}

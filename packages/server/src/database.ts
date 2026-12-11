@@ -1,0 +1,125 @@
+import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
+
+export function canonical(value: unknown): string {
+  function encode(v: unknown): string {
+    if (Array.isArray(v)) return '[' + Array.from(v, encode).join(',') + ']'
+    if (v && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v))) {
+      const record = v as Record<string, unknown>
+      return (
+        '{' +
+        Object.keys(record)
+          .sort()
+          .map((k) => JSON.stringify(k) + ':' + encode(record[k]))
+          .join(',') +
+        '}'
+      )
+    }
+    if (
+      v === null ||
+      typeof v === 'boolean' ||
+      typeof v === 'string' ||
+      (typeof v === 'number' && Number.isFinite(v))
+    )
+      return JSON.stringify(v)
+    throw TypeError('检查点必须是有限 JSON 值')
+  }
+  return encode(value)
+}
+export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
+export function transaction<T>(
+  db: DatabaseSync,
+  work: () => T extends PromiseLike<unknown> ? never : T,
+): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = work()
+    if (result && typeof (result as { then?: unknown }).then === 'function')
+      throw TypeError('账本事务只接受同步回调')
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
+export function branchName(opening: number, branch: number) {
+  return `开局 ${opening}` + (branch ? ` - 分支 ${branch}` : '')
+}
+
+function numberSavedBranches(db: DatabaseSync) {
+  const sessions = db.prepare('SELECT DISTINCT sessionId FROM branches WHERE openingNumber=0').all()
+  if (!sessions.length) return
+  const branches = db.prepare('SELECT id FROM branches WHERE sessionId=? ORDER BY rowid')
+  const creations = db.prepare(`SELECT e.branchId AS source, json_extract(first.data,'$.action') AS action
+    FROM executions e JOIN execution_events first ON first.executionId=e.id AND first.seq=1
+    JOIN execution_events done ON done.executionId=e.id AND done.kind='done'
+    JOIN checkpoints c ON c.id=json_extract(first.data,'$.expectedCheckpointId')
+    WHERE e.sessionId=? AND e.status='done' AND (
+      json_extract(first.data,'$.action') IN ('fork','resetRun') OR
+      (json_extract(first.data,'$.action')='newObservation' AND json_extract(e.receipt,'$.checkpointId')=c.runStart)
+    ) ORDER BY done.rowid`)
+  const update = db.prepare('UPDATE branches SET openingNumber=?,branchNumber=?,name=? WHERE id=?')
+  transaction(db,()=>{
+    for (const {sessionId} of sessions) {
+      const rows = branches.all(sessionId)
+      const events = creations.all(sessionId)
+      // Creation commits and branch rows share the same insertion order, including old resets that reused one checkpoint.
+      const recorded = events.length===rows.length-1 && events.every((event,i)=>rows.slice(0,i+1).some(row=>row.id===event.source))
+      const openings = new Map<unknown,number>()
+      const lastBranch = new Map<number,number>()
+      let latestOpening=0
+      for (const [index,row] of rows.entries()) {
+        const creation = recorded ? events[index-1] : undefined
+        const opening = index===0 || creation?.action==='newObservation' ? ++latestOpening : openings.get(creation?.source) ?? 1
+        const branch = (lastBranch.get(opening) ?? -1)+1
+        openings.set(row.id,opening)
+        lastBranch.set(opening,branch)
+        update.run(opening,branch,branchName(opening,branch),row.id)
+      }
+    }
+  })
+}
+
+export function database(path: string) {
+  const db = new DatabaseSync(path)
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY, app TEXT NOT NULL, release TEXT NOT NULL, branchId TEXT REFERENCES branches(id) DEFERRABLE INITIALLY DEFERRED,
+      mountId TEXT NOT NULL, mountEpoch INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS checkpoints (
+      id TEXT PRIMARY KEY, sessionId TEXT NOT NULL REFERENCES sessions(id), parent TEXT REFERENCES checkpoints(id),
+      runStart TEXT NOT NULL REFERENCES checkpoints(id), stateJson TEXT NOT NULL,stateHash TEXT NOT NULL, label TEXT NOT NULL,stateVersion INTEGER NOT NULL DEFAULT 1);
+    CREATE TRIGGER IF NOT EXISTS immutable_checkpoint BEFORE UPDATE ON checkpoints BEGIN SELECT RAISE(ABORT,'immutable checkpoint'); END;
+    CREATE TABLE IF NOT EXISTS branches (
+      id TEXT PRIMARY KEY, sessionId TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, head TEXT NOT NULL REFERENCES checkpoints(id),
+      openingNumber INTEGER NOT NULL DEFAULT 0, branchNumber INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS floors (
+      id TEXT PRIMARY KEY, branchId TEXT NOT NULL REFERENCES branches(id), checkpointId TEXT NOT NULL UNIQUE REFERENCES checkpoints(id),
+      action TEXT NOT NULL,input TEXT NOT NULL,presentation TEXT NOT NULL,executionId TEXT NOT NULL UNIQUE REFERENCES executions(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TABLE IF NOT EXISTS executions (
+      id TEXT PRIMARY KEY,sessionId TEXT NOT NULL REFERENCES sessions(id),branchId TEXT NOT NULL REFERENCES branches(id),
+      clientRequestId TEXT NOT NULL,fingerprint TEXT NOT NULL,receipt TEXT NOT NULL,UNIQUE(sessionId,branchId,clientRequestId));
+    CREATE TABLE IF NOT EXISTS branch_public_reads (
+      branchId TEXT NOT NULL REFERENCES branches(id),executionId TEXT NOT NULL REFERENCES executions(id),
+      PRIMARY KEY(branchId,executionId));
+    CREATE TABLE IF NOT EXISTS summaries (
+      coveredThroughCheckpointId TEXT NOT NULL REFERENCES checkpoints(id),perspectiveScope TEXT NOT NULL,
+      summaryVersion INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(coveredThroughCheckpointId,perspectiveScope,summaryVersion));`)
+  if (!db.prepare("PRAGMA table_info(executions)").all().some(column=>column.name==='evidence'))
+    db.exec('ALTER TABLE executions ADD COLUMN evidence TEXT')
+  if (!db.prepare('PRAGMA table_info(executions)').all().some(column=>column.name==='status'))
+    db.exec("ALTER TABLE executions ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
+  db.exec(`CREATE TABLE IF NOT EXISTS execution_events (
+    executionId TEXT NOT NULL REFERENCES executions(id), seq INTEGER NOT NULL, at INTEGER NOT NULL,
+    mountId TEXT NOT NULL, mountEpoch INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(executionId,seq));`)
+  const branchColumns = db.prepare('PRAGMA table_info(branches)').all()
+  if (!branchColumns.some(column=>column.name==='openingNumber'))
+    db.exec('ALTER TABLE branches ADD COLUMN openingNumber INTEGER NOT NULL DEFAULT 0')
+  if (!branchColumns.some(column=>column.name==='branchNumber'))
+    db.exec('ALTER TABLE branches ADD COLUMN branchNumber INTEGER NOT NULL DEFAULT 0')
+  numberSavedBranches(db)
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS branch_position ON branches(sessionId,openingNumber,branchNumber)')
+  return db
+}

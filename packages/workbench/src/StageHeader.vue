@@ -1,0 +1,133 @@
+<script setup lang="ts">
+import type { Snapshot } from '@koma/protocol'
+import AskMark from './AskMark.vue'
+import AppIcon from './AppIcon.vue'
+import PopoverMenu from './shared/ui/PopoverMenu.vue'
+const props = defineProps<{
+  current: Snapshot
+  title: string
+  busy: boolean
+  hiddenEar: boolean
+  allAnchors: boolean
+  manageModels: boolean
+  hasDeck: boolean
+  audit: boolean
+}>()
+const emit = defineEmits<{
+  close: []
+  switch: [id: string]
+  reset: []
+  fork: [id: string]
+  ear: []
+  anchors: []
+  settings: []
+  deck: []
+  debug: []
+}>()
+type CloseMenu = (restoreFocus?: boolean) => void
+function selectBranch(close: CloseMenu, id: string) {
+  close(true)
+  if (id !== props.current.branchId) emit('switch', id)
+}
+function choose(close: CloseMenu, action: () => void) {
+  close(true)
+  action()
+}
+</script>
+<template>
+  <header class="ask-head">
+    <slot name="location"><AskMark :thinking="busy" /><span class="brand">Koma <b>Stage</b></span></slot>
+    <div class="ask-head-actions">
+      <PopoverMenu id="stage-session" label="开局与分支" side="right" compact pointer-focus="menu">
+        <template #trigger="{open,toggle}">
+          <button type="button" class="icon-action" aria-label="当前分支" :data-tip="current.branches.find(branch=>branch.id===current.branchId)?.name ?? '开局与分支'"
+            aria-haspopup="menu" :aria-expanded="open" @click="toggle"><AppIcon name="i-branch"/></button>
+        </template>
+        <template #default="{close}">
+          <p class="menu-label">{{ title }}</p>
+          <button v-for="b in current.branches" :key="b.id" class="menu-item" role="menuitemradio"
+            :aria-checked="b.id===current.branchId" @click="selectBranch(close,b.id)">
+            <AppIcon name="i-branch"/>{{ b.name }}<AppIcon v-if="b.id===current.branchId" class="trailing" name="i-check"/>
+          </button>
+          <hr/>
+          <button role="menuitem" class="menu-item" @click="choose(close,()=>emit('fork',current.checkpointId))"><AppIcon name="i-branch"/>从当前处分叉</button>
+          <button role="menuitem" class="menu-item" @click="choose(close,()=>emit('reset'))"><AppIcon name="i-reset"/>从本轮起点分叉</button>
+        </template>
+      </PopoverMenu>
+      <PopoverMenu id="stage-more" label="工作台选项" side="right" compact pointer-focus="menu">
+        <template #trigger="{ open, toggle }"
+          ><button
+            class="icon-action" data-tip="更多"
+            aria-label="工作台选项"
+            aria-haspopup="menu"
+            :aria-expanded="open"
+            @click="toggle"
+          >
+            <AppIcon name="i-more" /></button
+        ></template>
+        <template #default="{ close }">
+          <button v-if="hasDeck" class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
+            <AppIcon name="i-layers"/><span>本场装配台</span>
+          </button>
+          <button v-if="manageModels" class="menu-item" role="menuitem" @click="choose(close, () => emit('settings'))"><AppIcon name="i-model"/>模型与供应商</button>
+          <button
+            role="menuitem"
+            class="menu-item"
+            :disabled="!audit"
+            @click="choose(close, () => emit('debug'))"
+          >
+            <AppIcon name="i-file" />最近一次调用
+          </button>
+          <button
+            role="menuitemcheckbox"
+            :aria-checked="allAnchors"
+            class="menu-item"
+            @click="choose(close, () => emit('anchors'))"
+          >
+            <AppIcon name="i-branch" />显示全部可分叉楼层<AppIcon
+              v-if="allAnchors"
+              name="i-check"
+              class="trailing"
+            />
+          </button>
+          <button
+            role="menuitem"
+            class="menu-item"
+            @click="choose(close, () => emit('ear'))"
+          >
+            <AppIcon :name="hiddenEar ? 'i-eye' : 'i-eye-off'" />{{
+              hiddenEar ? '显示' : '隐藏'
+            }}边缘入口
+          </button>
+        </template>
+      </PopoverMenu>
+      <button class="icon-action" aria-label="收起工作台" data-tip="收起工作台" @click="emit('close')">
+        <AppIcon name="i-close" />
+      </button>
+    </div>
+  </header>
+</template>
+<style scoped>
+.ask-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 48px;
+  padding: 0 10px 0 16px;
+  background: #202020;
+  border-bottom: 1px solid var(--line);
+}
+.ask-head-actions {margin-left:auto;display:flex;align-items:center;gap:4px}
+.deck-menu-item {white-space:nowrap}
+.brand {
+  font-size: 14px;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  color: var(--fg);
+}
+.brand b {
+  font-weight: 500;
+  color: var(--fg-2);
+}
+</style>

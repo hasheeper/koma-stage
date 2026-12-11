@@ -1,0 +1,28 @@
+{
+  "name": "@koma/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsup src/main.ts src/preset-rule-worker.ts --format esm --clean",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^3.0.146",
+    "@ai-sdk/google": "^3.0.152",
+    "@ai-sdk/openai": "^3.0.147",
+    "@ai-sdk/openai-compatible": "^2.0.96",
+    "@hono/node-server": "2.1.11",
+    "@koma/protocol": "workspace:*",
+    "ai": "^6.0.343",
+    "hono": "5.0.0",
+    "zod": "4.6.7"
+  },
+  "exports": {
+    "./api": {
+      "types": "./src/http.ts"
+    },
+    "./settings": {
+      "types": "./src/settings-contract.ts"
+    }
+  }
+}

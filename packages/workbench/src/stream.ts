@@ -1,0 +1,228 @@
+import { executionEvent, playerMessage, publicReply, type PublicReply, type PlayerOrigin, type ExecutionEvent, type Snapshot, type WriterPage, type ZoneRef } from '@koma/protocol'
+import type { Bootstrap, History } from './surface'
+
+export type Vocabulary = Bootstrap['vocabulary']
+export const object = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
+const errorText = (v: unknown) => str(v).trim().replace(/^(?:\[\s*\]|\{\s*\})$/, '')
+export const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+type Floor = History[number]
+export type RecapSource = NonNullable<Floor['presentation']['recapSource']>
+type Status = 'running' | 'done' | 'failed' | 'cancelled'
+export type ToolRow = {
+  id: string
+  name: string
+  verb: string
+  state: 'run' | 'done' | 'error' | 'stopped'
+  input: unknown
+  result?: unknown
+}
+export type Turn = {
+  id: string
+  branch: string
+  action: string
+  label: string
+  question: string
+  status: Status
+  lane: string
+  tools: ToolRow[]
+  origin?: PlayerOrigin
+  outputs: PublicReply[]
+  events: ExecutionEvent[]
+  error?: string
+  stack?: string
+  failureLabel?: string
+  priorFailures?: {id:string; label:string; events:ExecutionEvent[]}[]
+  canRetry?: boolean
+  canReroll?: boolean
+  time: number
+  floor?: Floor
+  entry?: Turn
+  canFork: boolean
+  featured: boolean
+  compact?: string
+  settlementFor?: string
+  closes?: string
+  summary?: string[]
+  stage: string
+  zone?: ZoneRef
+  pages: WriterPage[]
+}
+export function makeTurns(
+  history: History,
+  records: Map<string, ExecutionEvent[]>,
+  s: Snapshot,
+  v: Vocabulary,
+): Turn[] {
+  const byId = new Map(records),
+    floors = new Map<string, Floor>()
+  for (const f of [...history].reverse()) {
+    floors.set(f.receipt.executionId, f)
+    if (!byId.has(f.receipt.executionId)) {
+      const parsed = executionEvent.array().safeParse(f.evidence)
+      byId.set(f.receipt.executionId, parsed.success ? parsed.data : [])
+    }
+  }
+  const turns: Turn[] = []
+  const checkpoints = new Map(history.map(f => [f.checkpointId, f.presentation.display.zone]))
+  for (const [id, events] of byId) {
+    const f = floors.get(id),
+      start = events.find((e) => e.kind === 'running'),
+      input = object(start?.data)
+    const action = f?.action ?? str(input.action),
+      spec = v.actions[action]
+    if (v.stream && !v.stream.actions.includes(action)) continue
+    const last = events.at(-1)
+    const status: Status =
+      last?.kind === 'failed' || last?.kind === 'cancelled' || last?.kind === 'done'
+        ? last.kind
+        : f
+          ? 'done'
+          : 'running'
+    const terminal = object(last?.data)
+    const published = publicReply.array().safeParse(f?.receipt.publicReplies ?? (status === 'done' ? terminal.publicReplies : undefined))
+    const publicReplies = published.success ? published.data : []
+    // Control receipts and reads have no deliverable. A newly committed floor can arrive after its trace.
+    if (
+      !f &&
+      (['switch', 'fork', 'resetRun', 'continue'].includes(action) ||
+        (status === 'done' && !terminal.floorId && !publicReplies.length))
+    )
+      continue
+    const policy = object(events.findLast((e) => e.kind === 'dispatch')?.data)
+    const calls = new Map<string, ToolRow>()
+    for (const e of events) {
+      const d = object(e.data),
+        key = str(d.toolCallId),
+        name = str(d.name)
+      if (e.kind === 'tool_call')
+        calls.set(key, { id: key, name, verb: v.tools[name] ?? name, state: 'run', input: d.input })
+      const row = calls.get(key)
+      if (row && (e.kind === 'tool_error' || e.kind === 'tool_result')) {
+        row.state = e.kind === 'tool_error' ? 'error' : 'done'
+        row.result = d.value ?? d.error
+      }
+    }
+    if (status === 'failed' || status === 'cancelled')
+      for (const row of calls.values()) if (row.state === 'run') row.state = 'stopped'
+    const p = f?.presentation,
+      payload = object(f?.input ?? input.payload)
+    const label = p?.display.label ?? spec?.label ?? action
+    const frozen = playerMessage.safeParse(input.player)
+    const origin = p?.display.playerOrigin ?? (frozen.success ? frozen.data.playerOrigin : undefined)
+    let question = frozen.success ? frozen.data.text : ''
+    if (!frozen.success && (origin || !Object.hasOwn(input, 'player')))
+      question = p?.display.text ?? (str(object(payload.pick).text) || str(payload.input))
+    const values = (p?.turns ?? []).map(object)
+    const writerRow = [...calls.values()].findLast((c) => c.name === 'run_writer')
+    const presetId = str(
+      values[0]?.presetId ?? object(writerRow?.input).presetId ?? object(policy.writer).presetId,
+    )
+    const outputs = [...publicReplies, ...(p?.outputs ?? [])]
+    const tools = [...calls.values()],
+      active = tools.findLast((r) => r.state === 'run')
+    const modelEvent = events.findLast(
+      (e) => e.kind === 'model_start' || e.kind === 'model_response' || e.kind === 'model_error',
+    )
+    const repairing = modelEvent?.kind === 'model_start' && object(modelEvent.data).role === 'repair'
+    const err = object(object(last?.data).error)
+    const message = errorText(err.message)
+    const providerStatus = object(modelEvent?.data).status
+    const settlement = v.stream?.settlement
+    const isSettlement = action===settlement?.submit || action===settlement?.localSubmit
+    const failureLabel = providerStatus === 429 || /no_keys|rate.limit/i.test(message)
+      ? `请求受限${typeof providerStatus==='number' ? ' ('+providerStatus+')' : ''}，请稍后重试`
+      : /function tools with reasoning_effort are not supported/i.test(message)
+        ? '参数不兼容 (400)，当前模型不支持同时开启推理和工具调用'
+        : providerStatus === 503 ? '供应商暂不可用 (503)，请稍后重试' : '这轮未能完成'
+    const source = start?.branchId ?? s.branchId
+    const compact =
+      (values[0]?.uiDensity ?? v.presets[presetId]?.uiDensity) === 'compact' && status === 'done' ? presetId : undefined
+    turns.push({
+      id,
+      branch: source,
+      action,
+      label,
+      question,
+      status,
+      lane: str(policy.lane),
+      tools,
+      origin, outputs,
+      settlementFor:isSettlement ? str(payload.decisionId) : undefined,
+      closes:f && (str(object(p?.result).closingDecisionId) || (values.some(value=>value.mode==='close') ? f.receipt.clientRequestId : undefined)),
+      pages: p?.pages ?? [],
+      zone: p?.display.zone ?? (!f && !spec?.summary && !isSettlement ? checkpoints.get(str(input.expectedCheckpointId)) : undefined),
+      events,
+      error: message || (status === 'failed' && writerRow?.state === 'error' ? '本轮演出委派未通过校验。' : undefined),
+      stack: errorText(err.stack),
+      ...(status==='failed' && {failureLabel}),
+      canRetry:(status==='failed' || status==='cancelled') && source===s.branchId &&
+        (input.expectedCheckpointId===s.checkpointId || action===settlement?.submit),
+      canReroll:!!spec?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
+      time: start?.at ?? 0,
+      floor: f,
+      canFork: !!f?.canFork && s.checkpoints.some((p) => p.id === f.checkpointId),
+      featured: f?.presentation.display.featured ?? !!spec?.featured,
+      compact,
+      summary: p?.display.summary ?? (f && spec?.summary ? [] : undefined),
+      stage: repairing
+        ? '正在修复格式…'
+        : active
+          ? '正在' + active.verb + '…'
+          : policy.lane === 'direct_writer'
+            ? '正在生成回复…'
+            : '正在处理…',
+    })
+  }
+  turns.sort((a, b) => a.time - b.time)
+  const positions = new Map<string,Turn[]>()
+  const superseded = new Set<Turn>()
+  for (const turn of turns) {
+    const input = object(turn.events.find(e=>e.kind==='running')?.data)
+    if (typeof input.expectedCheckpointId!=='string' || input.payload===undefined) continue
+    const key = JSON.stringify(turn.settlementFor ? [turn.branch,turn.settlementFor] : [turn.branch,turn.action,input.expectedCheckpointId])
+    const group = positions.get(key) ?? []
+    group.push(turn)
+    positions.set(key,group)
+  }
+  const failed = (turn:Turn) => turn.status==='failed' || turn.status==='cancelled'
+  for (const group of positions.values()) {
+    const committed=group.findLast(turn=>turn.status==='done')
+    const recent=committed ?? group.findLast(turn=>turn.status==='running') ?? group.at(-1)!
+    for (const turn of group) {
+      if (turn===recent || (!failed(turn) && !(committed && turn.status==='running'))) continue
+      if (failed(turn)) (recent.priorFailures ??= []).push({id:turn.id,label:turn.failureLabel ?? '已停止',events:turn.events})
+      superseded.add(turn)
+    }
+  }
+  const visible: Turn[] = []
+  for (const t of turns) {
+    if (superseded.has(t)) continue
+    const previous = visible.at(-1)
+    const entryAction = v.actions[t.action]?.entryAction
+    if (
+      previous?.floor &&
+      entryAction === previous.action &&
+      previous.status === 'done' &&
+      object(t.events.find((e) => e.kind === 'running')?.data).expectedCheckpointId ===
+        previous.floor.checkpointId
+    ) {
+      t.entry = visible.pop()
+      t.question = previous.question || t.question
+      t.origin = previous.origin
+    }
+    visible.push(t)
+  }
+  return visible
+}
+export function compactGroups(turns: Turn[]) {
+  const groups: { id: string; items: Turn[] }[] = []
+  for (const t of turns) {
+    const prev = groups.at(-1)
+    if (prev && t.compact && prev.items[0].compact === t.compact && prev.items[0].branch === t.branch)
+      prev.items.push(t)
+    else groups.push({ id: t.id, items: [t] })
+  }
+  return groups
+}

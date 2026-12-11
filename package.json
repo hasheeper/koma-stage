@@ -1,0 +1,29 @@
+{
+  "name": "koma-stage",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "build": "pnpm --filter @koma/protocol build && pnpm --filter @koma/server build && pnpm --filter @koma/workbench build",
+    "typecheck": "pnpm -r typecheck && tsc -p tsconfig.tests.json",
+    "test": "vitest run",
+    "start": "node packages/server/dist/main.js",
+    "verify:release": "tsx tests/release.ts",
+    "test:browser": "tsx tests/observation.ts && tsx tests/ecology.ts && tsx tests/dining-ui.ts",
+    "test:dining-live": "tsx tests/dining-ui.ts --live"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "playwright": "1.62.1",
+    "tsx": "^4",
+    "tsup": "^8.5.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.6",
+    "vitest": "^3.2.4",
+    "vue-tsc": "^3.3.13"
+  }
+}

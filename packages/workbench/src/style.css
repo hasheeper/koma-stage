@@ -1,0 +1,264 @@
+:root {
+  color-scheme: dark;
+  --canvas: #181818;
+  --panel: #1b1b1b;
+  --raised: #242424;
+  --fg: #ededed;
+  --fg-2: #c8c8c8;
+  --fg-3: #999;
+  --fg-4: #858585;
+  --line: #303030;
+  --line-2: #3b3b3b;
+  --hover: #303030;
+  --ask-hover: #303030;
+  --ask-glass: #222;
+  --glass-pop-bg: #202020;
+  --glass-pop-shadow: 0 6px 22px #0005;
+  --sh-1: 0 3px 12px #0004;
+  --a: #c5c5c5;
+  --mark-mid: 0.64;
+  --mark-faint: 0.32;
+  --err: #db9e95;
+  --sans: 'Koma Rounded', 'PingFang SC', system-ui, sans-serif;
+  --mono: 'JetBrains Mono Variable', 'Koma Rounded', monospace;
+  --e: ease-out;
+  --t1: 120ms;
+  --t2: 160ms;
+  --t3: 180ms;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fz-xs: 12px;
+  --fz-sm: 13px;
+  --ico-xs: 12px;
+  --ico-sm: 14px;
+  --ico-md: 17px;
+  --ask-reading-inset: 20px;
+  font: 400 13px/1.72 var(--sans);
+  color: var(--fg-2);
+  background: var(--canvas);
+}
+* {
+  box-sizing: border-box;
+}
+body,
+p,
+h2,
+h3 {
+  margin: 0;
+}
+body {
+  overflow: hidden;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+summary { list-style:none; }
+summary::-webkit-details-marker { display:none; }
+button:focus-visible,
+summary:focus-visible {
+  outline: 1px solid #a6a6a6;
+  outline-offset: 2px;
+}
+button:hover:not(:disabled) {
+  color: var(--fg);
+}
+iframe {
+  position: fixed;
+  display: block;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  border: 0;
+}
+.ear {
+  position: fixed;
+  right: 0;
+  top: 68%;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  padding: 9px 3px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-right: 0;
+  max-height: min(186px, 60vh);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ear i {
+  width: 5px;
+  height: 5px;
+  background: #aaa;
+  border-radius: 50%;
+}
+.ear i.busy {
+  background: #d7bc93;
+}
+.panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  width: min(448px, 100vw);
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  border-radius: 0;
+  color: inherit;
+  background: var(--panel);
+  outline: none;
+  box-shadow: -4px 0 18px #0002;
+}
+.panel[open] {
+  display: flex;
+  flex-direction: column;
+  animation: enter 0.18s ease-out;
+}
+.panel::backdrop {
+  background: #181818;
+}
+.ico {
+  width: var(--ico, 15px);
+  height: var(--ico, 15px);
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  flex: none;
+}
+.ibtn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--fg-3);
+  border-radius: 8px;
+}
+.ibtn:hover,
+.ask-heading:hover,
+.text-action:hover {
+  background: var(--hover);
+}
+.menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  background: #202020;
+  color: var(--fg-2);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: var(--glass-pop-shadow);
+  font: inherit;
+}
+.menu-label {
+  padding: 5px 8px;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  text-align: left;
+  font: inherit;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: #303030;
+}
+.menu-item .trailing {
+  margin-left: auto;
+}
+.menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px;
+}
+.text-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-3);
+  font-size: 12px;
+  line-height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.text-action .ico {
+  --ico: 13px;
+}
+pre {
+  font: 11px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+code {
+  font-family: var(--mono);
+}
+.error {
+  position: fixed;
+  bottom: 12px;
+  left: 12px;
+  background: var(--panel);
+  padding: 12px;
+}
+.error button {
+  text-decoration: underline;
+}
+@keyframes enter {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@media (max-width: 600px) {
+  .panel {
+    width: 100vw;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel[open] {
+    animation: none;
+  }
+}
+
+.inspector-page {display:flex;min-height:0;flex:1;flex-direction:column}
+.page-tabs {display:flex;gap:20px;align-items:center;padding:4px 20px 0;border-bottom:1px solid var(--line)}
+.page-tabs button {min-height:32px;font-size:13px;color:var(--fg-3);border-bottom:1px solid transparent}
+.page-tabs button[aria-pressed=true] {color:var(--fg);border-color:#bdbdbd}
+.page-tabs small {margin-left:2px;font-size:12px;color:var(--fg-3)}
+.page-scroll {min-height:0;flex:1;padding:16px 20px;overflow:auto;overscroll-behavior:contain}
+
+.icon-action {--action-size:28px;--ico:15px;position:relative;display:inline-grid;place-items:center;flex:none;width:var(--action-size);height:var(--action-size);padding:0;border:0;border-radius:6px;background:transparent;color:#858585}
+.icon-action:is(:hover,:focus-visible,:active,[aria-expanded=true]) {background:#282828;color:#e0e0e0}
+.ask-a-acts .icon-action:is(:hover,:focus-visible,:active) {background:#262626}
+.icon-action[data-tip]::after {position:absolute;z-index:8;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);padding:3px 7px;border:1px solid #3b3b3b;border-radius:5px;background:#252525;color:#d6d6d6;white-space:nowrap;font:400 12px/18px var(--sans);content:attr(data-tip);visibility:hidden;opacity:0;pointer-events:none}
+.icon-action:where(:hover,:focus-visible):not([aria-expanded=true])::after {visibility:visible;opacity:1;transition:opacity 80ms 250ms}
+.ask-a-acts .icon-action[data-tip-below]::after,.ask-head .icon-action::after,.sheet-head .icon-action::after {top:calc(100% + 4px);bottom:auto}
+.ask-head-actions .icon-action::after,.sheet-head .icon-action:last-child::after {left:auto;right:0;transform:none}
+.ask-a-acts .icon-action:first-child::after,.ask-head>.icon-action::after,.sheet-head>.icon-action:first-child::after {left:0;transform:none}
+@media (hover:none) {.icon-action[data-tip]:not(:focus-visible)::after {display:none}}
