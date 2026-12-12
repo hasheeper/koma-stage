@@ -67,7 +67,7 @@ async function tabKey(event:KeyboardEvent, index:number) {
   <aside class="deck inspector-page" aria-label="本场装配台">
     <template v-if="round">
       <div class="deck-toolbar">
-        <nav ref="tabbar" class="segments" role="tablist" aria-label="装配内容">
+        <nav ref="tabbar" class="segments stage-segments" role="tablist" aria-label="装配内容">
           <button v-for="(tab,i) in tabs" :key="tab.id" :id="groupId+'-'+tab.id" role="tab"
             :aria-selected="part===tab.id" :aria-controls="groupId+'-panel'" :tabindex="part===tab.id?0:-1"
             @click="part=tab.id" @keydown="tabKey($event,i)">{{ tab.label }}</button>
@@ -97,9 +97,9 @@ async function tabKey(event:KeyboardEvent, index:number) {
 
 <style scoped>
 .deck-toolbar {display:flex;justify-content:space-between;align-items:center;gap:6px;padding:12px 14px 10px}
-.segments {display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;gap:2px;padding:3px;border-radius:7px;background:#151515}
-.segments button {flex:none;min-height:26px;padding:0 8px;color:#a0a0a0;border-radius:5px;white-space:nowrap;font:400 12px/18px var(--sans)}
-.segments button[aria-selected=true] {background:#303030;color:#ededed;box-shadow:0 1px 3px #0003}
+.segments {display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;gap:2px;padding:3px;border-radius:7px}
+.segments button {flex:none;min-height:26px;padding:0 8px;border-radius:5px;white-space:nowrap;font:400 12px/18px var(--sans)}
+.segments button[aria-selected=true] {box-shadow:0 1px 3px #0003}
 .segments button:focus-visible {outline-offset:-2px}
 .round-picker {display:flex;flex:none;align-items:center;gap:2px;color:#aaa;font:400 12px/18px var(--sans);font-variant-numeric:tabular-nums}
 .round-picker button {display:grid;place-items:center;width:22px;height:28px;border-radius:5px}
@@ -109,6 +109,6 @@ async function tabKey(event:KeyboardEvent, index:number) {
 .deck-rows {margin:0;padding:0;list-style:none}
 .deck-caption {margin:3px 2px 10px;font:400 12px/20px var(--sans);color:#999}
 .deck-list nav {display:flex;gap:8px;margin:0 0 6px;color:var(--fg-3)}
-.deck-list nav [aria-pressed=true] {color:var(--fg)}
+.deck-list nav [aria-pressed=true] {color:var(--stage-amber)}
 @media(max-width:380px) {.deck-toolbar {padding-inline:10px}.segments button{padding-inline:6px}.round-picker {gap:0}.round-picker button{width:18px}}
 </style>

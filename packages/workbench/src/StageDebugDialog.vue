@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
+import type { ExecutionEvent } from '@koma/protocol'
 import { originLabel } from './public-output'
+import { modelShortName } from './host-models'
 import AppIcon from './AppIcon.vue'
 import StageAccordion from './shared/ui/StageAccordion.vue'
 import { object, pretty, type Turn } from './stream'
@@ -10,32 +12,71 @@ const props = defineProps<{ turn: Turn; callId?:string }>(),
 const dialog = ref<HTMLDialogElement>()
 onMounted(() => dialog.value?.showModal())
 const scoped=ref(!!props.callId)
-const opened=ref<number>()
-const marks = computed(() =>
-  props.turn.events.filter((e) =>
-    ['writer_request','writer_response','model_start','model_response','model_error','format_error','tool_call','tool_result','tool_error'].includes(e.kind) && (!scoped.value || object(e.data).toolCallId===props.callId),
-  ),
-)
 const callPage=props.turn.pages.find(p=>p.toolCallId===props.callId)
 const writerRequest=props.callId ? writerRequests(props.turn,callPage ?? {toolCallId:props.callId},'writer')[0] : undefined
-opened.value=writerRequest?.seq
+const opened = ref(writerRequest?.seq)
+const selectedSeq = ref<number>()
+function duration(first: ExecutionEvent, last: ExecutionEvent) {
+  const ms = last.at - first.at
+  return ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'
+}
 const elapsed = computed(() => {
-  const a = props.turn.events.at(0),
-    b = props.turn.events.at(-1)
-  return a && b ? ((b.at - a.at) / 1000).toFixed(2) + ' s' : '—'
+  const events = props.turn.events
+  return events.length > 1 ? duration(events[0], events[events.length - 1]) : ''
 })
 const labels: Record<string, string> = {
-  writer_request:'送入 SDK 的消息', writer_response:'预填与完整回包', tool_call:'工具入参', tool_result:'工具结果',
-  model_start: '模型调用',
-  model_response: 'Raw',
+  writer_request:'送模消息', writer_response:'预填与完整回包', tool_call:'工具入参', tool_result:'工具结果',
+  model_start: '模型请求',
+  model_response: '原始响应',
   model_error: '供应商错误',
   format_error: '格式校验',
   tool_error: '工具异常',
 }
-const roles: Record<string, string> = { gm: '导演', writer: '文笔', repair: '格式修复' }
-const modelNames = computed(() =>
-  [...new Set(marks.value.map((e) => object(e.data).model).filter(Boolean))].join(' / '),
-)
+const callTitles: Record<string, string> = { gm: 'GM 调用', writer: 'Writer 调用', repair: '格式修复' }
+function isReply(request: ExecutionEvent, reply: ExecutionEvent) {
+  const a = object(request.data), b = object(reply.data)
+  if (a.toolCallId !== b.toolCallId) return false
+  if (request.kind === 'tool_call')
+    return a.name === b.name && (reply.kind === 'tool_result' || reply.kind === 'tool_error')
+  return request.kind === 'model_start' && a.role === b.role && a.model === b.model &&
+    (reply.kind === 'model_response' || reply.kind === 'model_error')
+}
+
+const steps = computed(() => {
+  const steps = []
+  const events = props.turn.events
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i], data = object(e.data)
+    if (!labels[e.kind] || (scoped.value && data.toolCallId !== props.callId)) continue
+    // Pair only adjacent records. Nested Writer evidence stays in its original position.
+    const next = events[i + 1]
+    const reply = next && isReply(e, next) ? next : undefined
+    if (reply) i++
+    const failed = (reply ?? e).kind.endsWith('_error')
+    let title = labels[e.kind]
+    let subtitle = '', meta = ''
+    if (e.kind === 'model_start') {
+      title = callTitles[String(data.role)] ?? '模型调用'
+      if (typeof data.model === 'string' && data.model !== data.role) subtitle = modelShortName(data.model)
+      if (reply && reply.at > e.at) meta = duration(e, reply)
+    } else if (e.kind.startsWith('tool_')) {
+      if (reply) title = '工具调用'
+      subtitle = props.turn.tools.find(t => t.id === data.toolCallId)?.verb ?? String(data.name ?? '')
+    } else if (e.kind === 'writer_request' && Array.isArray(data.messages)) {
+      meta = data.messages.length + ' 条'
+    } else if (e.kind === 'writer_response' && !data.prefill) {
+      title = '完整回包'
+    }
+    if (failed) meta = '失败'
+    steps.push({ seq: e.seq, title, subtitle, meta, failed, events: reply ? [e, reply] : [e] })
+  }
+  return steps
+})
+const selectedEvent = computed(() => {
+  const step = steps.value.find(item => item.seq === opened.value)
+  if (!step) return
+  return step.events.find(e => e.seq === selectedSeq.value) ?? (step.failed ? step.events.at(-1) : step.events[0])
+})
 const lastReply = computed(() => {
   if (props.turn.status !== 'failed') return
   const events = props.turn.events
@@ -62,24 +103,22 @@ const lastReply = computed(() => {
     @keydown.esc.stop
   >
     <header class="debug-head">
-      <div>
-        <small>{{ turn.label }}</small>
-        <h2 id="debug-title">调用调试</h2>
-      </div>
-      <button class="ibtn" aria-label="关闭调用调试" @click="dialog?.close()">
+      <AppIcon name="i-activity"/>
+      <h2 id="debug-title" tabindex="-1" autofocus>调用调试</h2>
+      <span>{{ turn.label }}</span>
+      <button class="icon-action" aria-label="关闭调用调试" @click="dialog?.close()">
         <AppIcon name="i-close" />
       </button>
     </header>
     <div class="debug-body">
       <div class="debug-summary">
-        <span class="debug-pill" :data-s="turn.status">{{
+        <span class="debug-state" :data-s="turn.status">{{
           { done: '已提交', running: '执行中', failed: '失败', cancelled: '已停止' }[turn.status]
-        }}</span
-        ><span>{{ elapsed }}</span
-        ><span>{{ modelNames || '确定性执行' }}</span>
+        }}</span>
+        <span v-if="elapsed" class="elapsed">{{ elapsed }}</span>
+        <span v-if="turn.origin" class="origin">{{ originLabel(turn.origin) }}</span>
       </div>
-      <p v-if="turn.origin">{{ originLabel(turn.origin) }} · {{ turn.question }}</p>
-      <p class="debug-id">executionId · {{ turn.id }}</p>
+      <p v-if="turn.question" class="question">{{ turn.question }}</p>
       <section v-if="turn.status==='failed'" class="debug-sec">
         <div class="debug-sh"><h3>失败原因</h3></div>
         <pre class="failure">{{ turn.error || turn.failureLabel }}</pre>
@@ -89,133 +128,142 @@ const lastReply = computed(() => {
         </template>
         <StageAccordion v-if="turn.stack" class="debug-card" title="错误堆栈"><pre tabindex="0">{{ turn.stack }}</pre></StageAccordion>
       </section>
-      <button v-if="callId" class="scope" @click="scoped=!scoped">{{ scoped?'查看整轮执行':'仅看此工具调用' }}</button>
-      <section class="debug-sec">
+      <section v-if="steps.length || callId" class="debug-sec">
         <div class="debug-sh">
-          <h3>执行证据</h3>
-          <span class="debug-sh-n">{{ turn.events.length }}</span>
+          <h3>{{ scoped ? '本次工具调用' : '执行过程' }}</h3>
+          <button v-if="callId" class="scope text-action" @click="scoped=!scoped">
+            {{ scoped?'查看整轮执行':'仅看此工具调用' }}<AppIcon name="i-chevron"/>
+          </button>
         </div>
-        <StageAccordion v-for="e in marks" :key="e.seq" class="debug-card" :open="opened===e.seq" @update:open="on=>opened=on?e.seq:undefined" :title="[labels[e.kind],object(e.data).model].filter(Boolean).join(' · ')" :tag="roles[String(object(e.data).role)]" :meta="'#'+e.seq">
-          <template v-if="e.kind==='writer_request' || (e.kind==='model_start' && e.seq===writerRequest?.seq && Array.isArray(object(e.data).messages))">
-            <p v-if="e.kind==='writer_request'" class="meta">{{ object(e.data).protocol ?? 'Demo' }} · {{ object(e.data).mergePolicy }}</p>
-            <p v-if="object(e.data).roleMapping" class="meta">{{ object(e.data).roleMapping }}</p>
-            <pre tabindex="0" aria-label="最终 messages">{{ pretty(object(e.data).messages) }}</pre>
-          </template>
-          <template v-else-if="e.kind==='writer_response'">
-            <template v-for="key in ['prefill','returnedText','fullRaw']" :key="key"><p class="meta">{{ key }}</p><pre tabindex="0">{{ object(e.data)[key] || '（空）' }}</pre></template>
-          </template>
-          <pre v-else tabindex="0">{{ pretty(e.data) }}</pre>
-        </StageAccordion>
-        <StageAccordion class="debug-card" title="完整事件与原始请求"><pre tabindex="0">{{ pretty(turn.events.length ? turn.events : turn.floor?.evidence) }}</pre></StageAccordion>
+        <div class="debug-list">
+          <StageAccordion v-for="step in steps" :key="step.seq" class="debug-card" :class="{failed:step.failed}"
+            :open="opened===step.seq" @update:open="on=>opened=on?step.seq:undefined"
+            :title="step.title" :subtitle="step.subtitle" :meta="step.meta">
+            <div v-if="selectedEvent" class="event-detail">
+              <div class="meta">
+                <div v-if="step.events.length>1" class="event-switch stage-segments" role="group" aria-label="调用详情">
+                  <button v-for="event in step.events" :key="event.seq" :aria-pressed="event.seq===selectedEvent.seq"
+                    @click="selectedSeq=event.seq">{{ labels[event.kind] }}</button>
+                </div>
+                <template v-else-if="selectedEvent.kind==='writer_request'">
+                  {{ object(selectedEvent.data).protocol ?? 'Demo' }} · {{ object(selectedEvent.data).mergePolicy }}
+                </template>
+                <span>#{{ selectedEvent.seq }}</span>
+              </div>
+              <template v-if="selectedEvent.kind==='writer_request' || (selectedEvent.seq===writerRequest?.seq && Array.isArray(object(selectedEvent.data).messages))">
+                <p v-if="object(selectedEvent.data).roleMapping" class="meta">{{ object(selectedEvent.data).roleMapping }}</p>
+                <pre tabindex="0" aria-label="最终 messages">{{ pretty(object(selectedEvent.data).messages) }}</pre>
+              </template>
+              <template v-else-if="selectedEvent.kind==='writer_response'">
+                <template v-for="key in ['prefill','returnedText','fullRaw']" :key="key">
+                  <p class="meta">{{ key }}</p>
+                  <pre tabindex="0">{{ object(selectedEvent.data)[key] || '（空）' }}</pre>
+                </template>
+              </template>
+              <pre v-else :key="selectedEvent.seq" tabindex="0">{{ pretty(selectedEvent.data) }}</pre>
+            </div>
+          </StageAccordion>
+        </div>
       </section>
       <section v-if="turn.priorFailures?.length" class="debug-sec">
         <div class="debug-sh"><h3>此前的尝试</h3></div>
-        <StageAccordion v-for="(attempt,i) in turn.priorFailures" :key="attempt.id" class="debug-card" :title="'第 '+(i+1)+' 次 · '+attempt.label">
-          <pre tabindex="0">{{ pretty(attempt.events) }}</pre>
-        </StageAccordion>
+        <div class="debug-list">
+          <StageAccordion v-for="(attempt,i) in turn.priorFailures" :key="attempt.id" class="debug-card" :title="'第 '+(i+1)+' 次 · '+attempt.label">
+            <pre tabindex="0">{{ pretty(attempt.events) }}</pre>
+          </StageAccordion>
+        </div>
       </section>
+      <StageAccordion class="debug-card raw-record" title="完整事件与原始请求"
+        :meta="turn.events.length ? turn.events.length+' 条' : undefined">
+        <p class="meta debug-id">executionId · {{ turn.id }}</p>
+        <pre tabindex="0">{{ pretty(turn.events.length ? turn.events : turn.floor?.evidence) }}</pre>
+      </StageAccordion>
     </div>
   </dialog>
 </template>
 <style scoped>
 .ask-debug {
-  width: min(720px, calc(100vw - 32px));
-  height: min(820px, calc(100dvh - 32px));
-  max-height: none;
+  width: min(640px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(820px, 82dvh);
   padding: 0;
+  margin: 9dvh auto auto;
   color: var(--fg-2);
   background: var(--panel);
   border: 1px solid var(--line-2);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: 0 18px 65px #0008;
 }
-.ask-debug[open] {
-  display: flex;
-  flex-direction: column;
-}
-.ask-debug::backdrop {
-  background: #090909a8;
-}
-.debug-head {
+.ask-debug[open] { display: flex; flex-direction: column; }
+.ask-debug::backdrop { background: #090909a8; }
+.debug-head, .debug-summary, .debug-sh, .debug-state {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px;
+  gap: 10px;
+}
+.debug-head {
+  flex: none;
+  min-height: 54px;
+  padding: 0 14px 0 20px;
+  color: var(--fg-3);
+  background: var(--topbar);
   border-bottom: 1px solid var(--line);
 }
-.debug-head small,
-.debug-id {
-  color: var(--fg-3);
-  font-size: 11px;
-}
-.debug-head h2 {
-  font-size: 17px;
-  color: var(--fg);
-  margin-top: 4px;
-}
+.debug-head h2 { flex: none; font: 500 15px/22px var(--sans); color: var(--fg); }
+.debug-head span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.debug-head button, .scope, .origin { margin-left: auto; }
 .debug-body {
-  flex: 1;
-  min-height: 0;
-  padding: 16px 20px 20px;
+  padding: 20px 20px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.debug-summary { flex-wrap: wrap; row-gap: 4px; font-size: 12px; color: var(--fg-3); }
+.debug-state { gap: 7px; color: var(--fg-2); }
+.debug-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-4); }
+.debug-state[data-s=done]::before { background: #93ae9a; }
+.debug-state[data-s=running]::before { background: var(--stage-marker); }
+.debug-state[data-s=failed]::before { background: var(--err); }
+.elapsed, .debug-id, .meta span { font: 400 11.5px/18px var(--mono); }
+.question { margin: 8px 0 0; color: var(--fg); font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
+.debug-sec { margin-top: 21px; }
+.debug-sh { min-height: 22px; margin-bottom: 8px; }
+.debug-sh h3 { color: var(--fg-2); font: 500 13px/20px var(--sans); }
+.debug-list { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.debug-list .debug-card { border: 0; border-radius: 0; }
+.debug-list .debug-card + .debug-card { border-top: 1px solid var(--line); }
+.debug-card :deep(.ui-accordion-trigger) { min-height: 40px; gap: 9px; padding-inline: 12px; }
+.debug-card :deep(.row-subtitle) { margin-left: 12px; font-size: 12px; color: var(--fg-3); }
+.debug-card :deep(.measure) { color: var(--fg-3); }
+.debug-card :deep(.ui-accordion-trigger:focus-visible) { box-shadow: inset 0 0 0 1px var(--stage-marker); }
+.debug-card.is-open :deep(.ui-accordion-trigger) { background: var(--selected); }
+.raw-record { margin-top: 12px; background: transparent; }
+.raw-record :deep(.accordion-title) { color: var(--fg-3); font-size: 12px; }
+.raw-record :deep(.measure) { font-family: var(--sans); }
+.meta { margin: 0; padding: 10px 14px 0; color: var(--fg-3); font-size: 12px; line-height: 20px; }
+.event-detail > div.meta { display: flex; align-items: center; gap: 8px; }
+.meta span { margin-left: auto; color: var(--fg-4); }
+.event-switch { display: flex; gap: 4px; }
+.event-switch button { padding: 2px 8px; border-radius: 5px; }
+.debug-state[data-s=failed], .failure, .failed :deep(.measure) { color: var(--err); }
+pre {
+  padding: 10px 14px;
+  margin: 0;
+  background: var(--field);
+  border-radius: 6px;
+  font: 400 12px/1.65 var(--mono);
+  max-height: min(320px, 42dvh);
   overflow: auto;
   overscroll-behavior: contain;
 }
-.debug-summary {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  font-size: 12px;
-}
-.debug-id {
-  font-family: var(--mono);
-  margin-top: 8px;
-  overflow-wrap: anywhere;
-}
-.scope,.meta{font:400 12px/20px var(--sans);color:#aaa}.meta{margin:0;padding:6px 12px}.scope{margin-top:8px}
-.debug-card { margin:6px 0; }
-.debug-card pre {margin:0;max-height:min(320px,44dvh);overflow:auto;overscroll-behavior:contain;background:transparent}
-.debug-sec {
-  margin-top: 20px;
-}
-.debug-sh {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin: 0 2px 8px;
-}
-.debug-sh h3 {
-  color: var(--fg);
-  font-size: 13px;
-}
-.debug-sh-n {
-  color: var(--fg-3);
-  font: 11px var(--mono);
-}
-.debug-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: #303030;
-  font-size: 11px;
-}
-.debug-pill::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.debug-pill[data-s='failed'],
-.failure {
-  color: var(--err);
-}
-pre {
-  padding: 10px 12px;
-  background: var(--canvas);
-  border-radius: 6px;
-  line-height: 1.55;
+.debug-card pre { background: transparent; }
+.failure { margin-bottom: 10px; }
+@media (max-width: 520px) {
+  .ask-debug { width: calc(100vw - 20px); margin-top: 5dvh; max-height: 90dvh; }
+  .debug-head { padding: 0 9px 0 14px; gap: 8px; }
+  .debug-body { padding: 14px 12px 8px; }
+  .debug-summary { gap: 6px; }
+  .debug-card :deep(.ui-accordion-trigger) { gap: 6px; padding-inline: 9px; }
+  .debug-card :deep(.row-subtitle) { margin-left: 8px; }
 }
 </style>

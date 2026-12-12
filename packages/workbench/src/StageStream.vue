@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
-import AskMark from './AskMark.vue'
 import PlayerMessage from './PlayerMessage.vue'
 import PublicReplyView from './PublicReplyView.vue'
 import StageRecapCard from './StageRecapCard.vue'
@@ -22,6 +21,7 @@ const props = defineProps<{
   activeZoneId?: string
   inZone:boolean
   busy:boolean
+  runningId?: string
   canConfigure:boolean
 }>()
 const emit = defineEmits<{ fork: [id: string]; debug: [id: string,callId?:string]; enter:[zoneId:string, turnId?:string]; detail:[id:string,face:'raw'|'context']; deck:[round:number];retry:[id:string];reroll:[id:string];models:[] }>()
@@ -110,7 +110,7 @@ async function jump(id: string) {
     locate(el)
   }
 }
-defineExpose({jump})
+defineExpose({jump, away})
 const resized = new ResizeObserver(wake)
 onMounted(() => {
   if (scroller.value) resized.observe(scroller.value)
@@ -151,8 +151,9 @@ watch(
     >
       <div ref="content" class="ask-stream-content">
         <div v-if="!visibleTurns.length" class="ask-empty">
-          <AskMark />
-          <p>{{ inZone ? '等待开场演出' : '在观察舱开始互动后，这里会留下记录。' }}</p>
+          <AppIcon :name="inZone ? 'i-clapper' : 'i-messages'"/>
+          <h2>{{ inZone ? '等待开场' : '暂无互动记录' }}</h2>
+          <p v-if="!inZone">在游戏中发起对话，这里会同步回复和执行过程。</p>
         </div>
         <div v-for="g in groups" :key="g.id" class="turn-group" :class="{'compact-group':!inZone && g.items[0].compact, 'compact-series':!inZone && g.items[0].compact && g.items.length>1}">
           <button
@@ -162,7 +163,7 @@ watch(
             :aria-expanded="expanded.has(g.id)"
             @click="toggle(g.id)"
           >
-            <AppIcon :name="expanded.has(g.id) ? 'i-down' : 'i-chevron'" />{{
+            <AppIcon name="i-chevron" />{{
               vocabulary.presets[g.items[0].compact!]?.label
             }}
             · {{ g.items.length }} 条
@@ -178,11 +179,12 @@ watch(
               @pointerup="revealTouch($event,t.id)"
               :data-turn-id="t.id"
               :data-checkpoint-id="t.floor?.checkpointId"
-              :aria-busy="t.status === 'running'"
+              :aria-busy="t.id === runningId"
             >
               <PlayerMessage v-if="t.question && !isOpening(t)" :text="t.question" :origin="t.origin"/>
-              <StageToolGroup :turn="t" :in-zone="inZone" @interact="follow=false" @deck="round=>emit('deck',round)" @debug="call=>emit('debug',t.id,call)"/>
-              <div class="turn-answer">
+              <StageToolGroup :turn="t" :in-zone="inZone" :running="t.id === runningId" @interact="follow=false" @deck="round=>emit('deck',round)" @debug="call=>emit('debug',t.id,call)"/>
+              <Transition name="stage-answer">
+              <div v-if="t.floor || t.outputs.length || zoneCard(t) || t.status==='failed' || t.status==='cancelled'" class="turn-answer">
                 <div class="reply-body">
                   <AppIcon v-if="t.compact && !inZone" class="reply-wave" name="i-wave"/>
                   <PublicReplyView v-for="(reply,i) in t.outputs.filter(o=>o.scope==='agent')" :key="i" :reply="reply"/>
@@ -219,6 +221,7 @@ watch(
                   <button class="icon-action" aria-label="执行审计记录" data-tip="执行审计记录" @click="emit('debug',t.id)"><AppIcon name="i-activity"/></button>
                 </footer>
               </div>
+              </Transition>
             </section>
           </template>
         </div>
@@ -235,7 +238,6 @@ watch(
       v-if="active && away"
       class="ask-latest"
       aria-label="回到最近"
-      title="回到最近"
       @click="latest()"
     >
       <AppIcon name="i-down" />
@@ -265,6 +267,12 @@ watch(
   position: relative;
   display: flow-root;
   min-height: 100%;
+  padding-bottom: 12px;
+}
+.ask-stream-content:has(> .ask-empty) {
+  display: grid;
+  place-items: center;
+  padding-bottom: clamp(0px, 10vh, 96px);
 }
 .ask-history-toggle {
   display: flex;
@@ -280,6 +288,7 @@ watch(
 .ask-history-toggle .ico {
   --ico: var(--ico-sm);
 }
+.ask-history-toggle[aria-expanded=true] .ico {transform:rotate(90deg)}
 .ask-history-toggle:hover {
   color: var(--fg);
 }
@@ -313,15 +322,27 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: var(--sp-3);
-  min-height: 100%;
-  color: var(--fg-4);
-  font-size: var(--fz-sm);
+  gap: 6px;
+  color: var(--fg-3);
+  font-size: 12px;
   text-align: center;
+  text-wrap: balance;
+}
+.ask-empty .ico {
+  --ico: 24px;
+  padding: 10px;
+  box-sizing: content-box;
+  margin-bottom: 7px;
+  color: var(--fg-2);
+  background: var(--raised);
+  border-radius: 14px;
+}
+.ask-empty h2 {
+  color: var(--fg);
+  font: 500 15px/22px var(--sans);
 }
 .turn-group+.turn-group,.turn-group .ask-turn+.ask-turn {margin-top:24px}
-.ask-stream-content {padding-bottom:8px}
+.turn-group:not(.compact-group):has(.ask-a-acts)+.turn-group {margin-top:30px}
 .ask-turn {min-width:0}
 .player-message+.turn-process,.player-message+.turn-answer {margin-top:15px}
 .turn-process+.turn-answer {margin-top:12px}
@@ -331,11 +352,11 @@ watch(
 .ask-a-acts {position:absolute;top:100%;left:0;z-index:1;display:flex;align-items:center;gap:4px;max-width:100%;border-radius:6px;pointer-events:none}
 .ask-a-acts:focus-within,.ask-turn[data-touched] .ask-a-acts {background:var(--panel)}
 @media(hover:hover){.ask-turn:hover .ask-a-acts{background:var(--panel)}}
-.compact-group .turn-answer {display:grid;align-items:center;padding:8px 9px 8px 13px;min-height:43px;border:1px solid #333;border-radius:9px;background:#202020}
-.compact-group .reply-body {display:block;padding-left:22px;position:relative}
-.reply-wave {position:absolute;left:0;top:4px;color:#999;--ico:14px}
+.compact-group .turn-answer {display:grid;align-items:center;padding:10px 14px;min-height:43px;border:1px solid var(--line);border-radius:10px;background:var(--topbar)}
+.compact-group .reply-body {display:block;padding-left:25px;position:relative}
+.reply-wave {position:absolute;left:0;top:4px;color:var(--fg-3);--ico:14px}
 .reply-wave + * {margin-top:0}
-.compact-series {border:1px solid #333;border-radius:9px;background:#202020;padding-inline:12px}
+.compact-series {border:1px solid var(--line);border-radius:10px;background:var(--topbar);padding-inline:14px}
 .compact-series .ask-turn {padding-block:13px}
 .compact-series .ask-turn+.ask-turn {margin-top:0;border-top:1px solid #343434}
 .compact-series .turn-answer {border:0;padding:0;background:none;min-height:26px}
@@ -349,8 +370,12 @@ watch(
   color: var(--fg);
   font-weight: 550;
 }
-.delivery small,
-.thinking {
-  color: var(--fg-3);
+.delivery small {color:var(--fg-3)}
+@media (prefers-reduced-motion: no-preference) {
+  .ask-turn[aria-busy=true] > .player-message,
+  .stage-answer-enter-active,
+  .ask-latest { animation: stage-reveal var(--t3) var(--e); }
+  .ask-history-toggle .ico {transition:transform var(--t2) var(--e)}
+  .ask-a-acts .icon-action {transition-property: opacity, background-color, color}
 }
 </style>

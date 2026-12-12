@@ -31,7 +31,7 @@ function fold(id:string) {if(!collapsed.value.delete(id)) collapsed.value.add(id
   </section>
 </template>
 <style scoped>
-.preset-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:7px;min-height:33px;padding:3px 5px 3px 8px;border-radius:6px;background:#242424}
+.preset-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:7px;min-height:33px;padding:3px 5px 3px 8px;border-radius:6px;background:var(--raised)}
 .preset-head>.ico{--ico:15px;flex:none;color:#ababab}.preset-head strong{min-width:0;overflow-wrap:anywhere;font:500 13px/18px var(--sans);color:#dedede}
 .policy{flex:none;padding:0 4px;border:1px solid #3a3a3a;border-radius:4px;color:#a7a7a7;font:400 10.5px/15px var(--sans)}
 .preset-head .icon-action{margin-left:auto;--action-size:26px;--ico:14px}

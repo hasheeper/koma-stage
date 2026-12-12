@@ -17,13 +17,13 @@ beforeAll(async () => {
 afterAll(() => fixture?.db.close())
 
 it('keeps a stale retry that arrived after the adopted turn in its audit only',()=>{
-  const adopted=turns.find(t=>t.action==='respondDining')!
+  const adopted=turns.find(t=>t.action==='respondScene')!
   const input=adopted.events.find(event=>event.kind==='running')!
   const running=executionEvent.parse({...input,executionId:'late-retry',clientRequestId:'late-request',at:adopted.time+1000})
   const failed=executionEvent.parse({...running,seq:2,kind:'failed',data:{code:'HEAD_STALE'}})
   const records=new Map([[running.executionId,[running,failed]]])
   const displayed=makeTurns(fixture.ledger.history('local'),records,fixture.ledger.view('local'),fixture.inspector)
-  expect(displayed.filter(turn=>turn.action==='respondDining').map(turn=>turn.id)).toEqual([adopted.id])
+  expect(displayed.filter(turn=>turn.action==='respondScene').map(turn=>turn.id)).toEqual([adopted.id])
   expect(displayed.find(turn=>turn.id===adopted.id)?.priorFailures?.[0].events.at(-1)).toEqual(failed)
 })
 
@@ -111,6 +111,6 @@ it('keeps depth insertions between the correct history messages, suffixes under 
   expect(sections[1].rows.flatMap(r=>r.children?.map(c=>c.text) ?? [])).toEqual(['Q1','A1','Q2','A2'])
   expect(sections[1].rows.at(-1)?.mounts?.map(r=>r.title)).toEqual(['尾锚一','尾锚二'])
   const header=presetHeader(turn,page,fixture.inspector.presets)
-  expect(header).toEqual({title:'餐厨续演',policy:'分段',hasRequest:true})
+  expect(header).toEqual({title:'场景续演',policy:'分段',hasRequest:true})
   expect(presetHeader({...turn,events:[]},page,fixture.inspector.presets)).toEqual({...header,policy:undefined,hasRequest:false})
 })

@@ -92,11 +92,11 @@ onBeforeUnmount(() => { stay(); resized.disconnect(); });
 .ask-timeline-rail::-webkit-scrollbar { display: none; }
 .ask-timeline-rail button { display: flex; align-items: center; justify-content: center; width: 100%; height: 14px; color: var(--fg-4); border-radius: 5px; }
 .ask-timeline-rail button span { width: 8px; height: 2px; background: color-mix(in srgb, currentcolor 55%, var(--canvas)); border-radius: 2px; box-shadow: 0 0 0 2px var(--canvas), 0 0 6px 3px var(--canvas); transition: width var(--t1) var(--e), background-color var(--t1) var(--e); }
-.ask-timeline-rail button[aria-current] { color: var(--fg-2); }
+.ask-timeline-rail button[aria-current] { color: var(--stage-marker); }
 .ask-timeline-rail button[aria-current] span { width: 14px; background: currentcolor; }
-.ask-timeline-rail button:is(.inspecting, :hover, :focus-visible) { color: var(--fg); }
+.ask-timeline-rail button:is(.inspecting, :hover, :focus-visible) { color: var(--stage-amber-hover); }
 .ask-timeline-rail button:is(.inspecting, :hover, :focus-visible) span { width: 22px; background: currentcolor; }
-.ask-timeline-rail button:focus-visible { outline: 1px solid var(--a); outline-offset: -2px; }
+.ask-timeline-rail button:focus-visible { outline-offset: -2px; }
 .ask-timeline-preview { position: absolute; left: max(38px, calc(var(--ask-reading-inset, 16px) + 2px)); width: min(280px, calc(100% - max(38px, var(--ask-reading-inset, 16px)) - 16px)); max-height: 100%; padding: 10px 12px; overflow: hidden; color: var(--fg); background: var(--glass-pop-bg); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--glass-pop-shadow); pointer-events: auto; }
 .ask-timeline-preview small { display: block; margin-bottom: 5px; color: var(--fg-3); font: 11px/1.5 var(--sans); }
 .ask-timeline-preview p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; overflow-wrap: anywhere; }

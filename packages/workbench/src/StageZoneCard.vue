@@ -54,7 +54,7 @@ const counts = computed(() => {
       <div class="zone-actions">
         <button v-if="archived && report?.recapSource" type="button" class="icon-action raw-toggle" :aria-label="rawLabel"
           :data-tip="rawLabel" :aria-controls="bodyId" :aria-pressed="raw" @click="raw = !raw"><AppIcon name="i-code"/></button>
-        <button class="enter" :data-zone-card="zone.ref.zoneId" :aria-label="(active?'回到现场':'查看回放')+' · '+zone.ref.title" @click="$emit('enter')">
+        <button class="enter" :class="{'stage-continue':active}" :data-zone-card="zone.ref.zoneId" :aria-label="(active?'回到现场':'查看回放')+' · '+zone.ref.title" @click="$emit('enter')">
           {{ active ? '回到现场' : '查看回放' }}<AppIcon name="i-chevron"/>
         </button>
       </div>
@@ -75,8 +75,8 @@ const counts = computed(() => {
   </article>
 </template>
 <style scoped>
-.zone-card {overflow:hidden;border:1px solid #393939;border-radius:10px;background:#202020;color:#c8c8c8}
-.zone-head {display:flex;align-items:center;gap:11px;padding:12px 13px;background:#242424}
+.zone-card {overflow:hidden;border:1px solid var(--line-2);border-radius:10px;background:var(--raised);color:var(--fg-2)}
+.zone-head {display:flex;align-items:center;gap:11px;padding:12px 13px;background:var(--selected)}
 .scene-icon {display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:8px;background:#191919;color:#b7b7b7}
 .zone-card[data-archived] .scene-icon {width:36px;height:36px}
 .scene-icon .ico {--ico:15px}
@@ -85,9 +85,9 @@ const counts = computed(() => {
 .card-copy span {color:#9d9d9d}
 .zone-actions {display:flex;align-items:center;gap:4px;flex:none;margin-left:auto}
 .enter {flex:none;display:inline-flex;align-items:center;gap:3px;padding:4px 8px 4px 10px;border:1px solid #434343;border-radius:9px;background:#282828;color:#d3d3d3;white-space:nowrap}
-.enter:hover,.enter:focus-visible {background:#313131;border-color:#585858}
+.enter:hover,.enter:focus-visible {background:var(--hover);border-color:#585858}
 .enter .ico {--ico:14px}
-.raw-toggle[aria-pressed=true] {background:#323232;color:#e0e0e0}
+.raw-toggle[aria-pressed=true] {background:var(--hover);color:var(--stage-amber)}
 .raw-toggle[data-tip]::after {top:calc(100% + 4px);bottom:auto}
 .archive-body {padding:5px 13px 6px;border-top:1px solid #343434}
 .archive-detail {padding-block:10px}

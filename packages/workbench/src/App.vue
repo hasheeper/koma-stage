@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
-import { inspectorKey } from '@koma/protocol'
+import { inspectorKey,identity } from '@koma/protocol'
 import StageInspector from './StageInspector.vue'
-import { surface } from './surface'
+import { surface,client,workKey } from './surface'
 const frame = ref<HTMLIFrameElement | null>(null),
   panel = ref<HTMLDialogElement | null>(null),
   ear = ref<HTMLButtonElement | null>(null)
@@ -22,7 +22,29 @@ const desk = surface(
     await show('game')
     return inspector.value?.configureModels() ?? false
   },
+  ()=>void leave(),
 )
+const exitDialog=ref<HTMLDialogElement>()
+const leaving=ref(false)
+function lobby() {
+  stop()
+  location.replace('/?work='+encodeURIComponent(workKey))
+}
+async function leave(confirmed=false) {
+  if (!current.value || leaving.value) return
+  leaving.value=true
+  try {
+    const response=await client.api.unmount.$post({json:{...identity.parse(current.value),confirmed}})
+    if (!response.ok) throw Error()
+    if ((await response.json()).left) lobby()
+    else exitDialog.value?.showModal()
+  } catch {
+    exitDialog.value?.close()
+    error.value='无法确认当前进度，请重新打开会话。'
+  } finally {
+    leaving.value=false
+  }
+}
 const { config, current, ready, error, records, start, stop, restore } = desk
 const busy = computed(() =>
   [...records.value.values()].some((es) => {
@@ -99,12 +121,18 @@ function reload() {
   location.reload()
 }
 function resize() {
-  if (open.value) {
-    panel.value?.close()
-    if (narrow.matches) panel.value?.showModal()
-    else panel.value?.show()
-    panel.value?.focus()
+  const drawer = panel.value
+  if (!open.value || !drawer || drawer.matches(':modal') === narrow.matches) return
+  // Reopening the drawer while its audit dialog is active would cover the dialog.
+  const audit = drawer.querySelector('.ask-debug[open]')
+  if (audit) {
+    audit.addEventListener('close', resize, { once: true })
+    return
   }
+  drawer.close()
+  if (narrow.matches) drawer.showModal()
+  else drawer.show()
+  drawer.focus()
 }
 onMounted(() => {
   void start()
@@ -141,11 +169,17 @@ onBeforeUnmount(() => {
       :active="open"
       :hidden-ear="hiddenEar"
       @close="close"
+      @launcher="leave()"
       @ear="hiddenEar = !hiddenEar"
       @models-closed="desk.hasModelRecovery() && close()"
     />
   </dialog>
+  <dialog ref="exitDialog" class="stage-prompt" aria-label="返回启动器">
+    <h3>停止当前演算并返回启动器？</h3>
+    <p>已提交的进度会保留。待办结算将在下次进入时继续。</p>
+    <footer><button @click="exitDialog?.close()">留在游戏</button><button class="stage-primary" @click="leave(true)">停止并返回</button></footer>
+  </dialog>
   <div v-if="error" class="error" role="alert">
-    {{ error }} <button @click="reload">重新打开</button>
+    {{ error }} <button @click="lobby">返回启动器</button> <button @click="reload">重新打开</button>
   </div>
 </template>

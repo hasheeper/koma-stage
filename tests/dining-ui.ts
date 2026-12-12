@@ -18,7 +18,8 @@ import { ModelSettings } from '../packages/server/src/model-settings'
 const live=process.argv.includes('--live')
 const configPath=process.env.KOMA_MODELS
 if (live && !configPath) throw Error('KOMA_MODELS 需要指向宿主模型配置')
-const captures:{model:string;messages:{role:string;content:string}[];reasoning_effort?:string}[]=[]
+type CapturedRequest = {model:string; messages:{role:string;content:string}[]; reasoning_effort?:string}
+const captures: CapturedRequest[] = []
 const sceneProposal = {
   focusStar:'光', gmNote:'看了杯子的影子', title:'杯子的影子',
   episodes:[
@@ -46,42 +47,43 @@ const writerChoices='<choices>'+JSON.stringify([
 ])+'</choices>'
 const provider=createServer(async (req,res)=>{
   let body='';for await(const chunk of req)body+=chunk
-  const request=JSON.parse(body)
+  const request: CapturedRequest=JSON.parse(body)
   captures.push(request)
-  const tail=request.messages.at(-1).content
+  const currentInput=request.messages.findLast(message=>message.role==='user')?.content
+  assert.ok(currentInput)
   let content='', toolCalls:unknown[]|undefined
   if(request.model==='fast') {
     whisperAttempts++
     if(whisperAttempts===1) return rejectProvider(res,429,rateLimit)
     content=whisperAttempts===2?'这一句缺了标签':'<lutie>手心有一点暖。</lutie><cue/>'
   } else if(request.model==='gm') {
-    const {event}=JSON.parse(tail)
-    if(event.action==='openDining') {
+    const {event}=JSON.parse(currentInput)
+    if(event.action==='openScene') {
       await pause(300)
       if(request.reasoning_effort!=='none') return rejectProvider(res,400,"Function tools with reasoning_effort are not supported in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.")
     }
-    const mode=event.action==='openDining'?'opening':'continue'
+    const mode=event.action==='openScene'?'opening':'continue'
     let name='run_writer', args:unknown={mode,presetId:mode,decision:mode,brief:mode==='opening'
       ? {focus:'光',relatedStars:['光'],direction:'轻碰杯沿',tone:'轻声'}:null}
     if(event.action==='commit_scene_settlement') {
       await settlementGate
       if(declineSettlement) {declineSettlement=false;return rejectProvider(res,429,rateLimit)}
       name='commit_scene_settlement';args=sceneProposal
-    } else if(event.action==='finishDiningSeason') {await pause(300);name='advance_season';args={inspirationDelta:2}}
+    } else if(event.action==='finishSceneSeason') {await pause(300);name='advance_season';args={inspirationDelta:2}}
     toolCalls=[{id:crypto.randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}]
   }
-  else if(declineFree && tail.includes('今天回去吧')) {
+  else if(declineFree && currentInput.includes('今天回去吧')) {
     declineFree=false
     return rejectProvider(res,503,'The selected relay has no available keys.','no_keys')
   }
-  else if(tail.includes('本轮指定 close')) {
+  else if(currentInput.includes('本轮指定 close')) {
     await farewellGate
     if(declineFarewell) {declineFarewell=false;await pause(300);return rejectProvider(res,429,rateLimit)}
     content='<beat speaker="yuma">收起杯子。</beat><beat speaker="lutie">下次还来。</beat><snapshot>下次还来。</snapshot><journal>她摸了摸杯沿。</journal>'
   }
   else content='<beat speaker="inner">我把杯子向她挪近一点。杯沿接住了窗下的一线暖光。</beat>'+
     '<beat speaker="lutie" expr="curious">刚才还在晃呢。……现在停下来了。</beat>'+writerChoices+
-    (tail.startsWith('把水放近') ? '<suggest_close>true</suggest_close>' : '')
+    (currentInput.startsWith('把水放近') ? '<suggest_close>true</suggest_close>' : '')
   res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id:'chat-mock',created:1,model:request.model,object:'chat.completion',choices:[{index:0,message:{role:'assistant',content,tool_calls:toolCalls},finish_reason:toolCalls?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:5,total_tokens:10}}))
 })
 async function port(s:ReturnType<typeof createServer>) {
@@ -157,17 +159,25 @@ async function runTurn(action:string,trigger:()=>Promise<void>) {
   const evidence=ledger.journal.events(receipt.executionId)
   const calls=evidence.filter(e=>e.kind==='model_start').map(e=>z.object({role:z.string(),presetId:z.string()}).parse(e.data))
   const presets=calls.map(e=>e.presetId)
-  const expected=action==='whisper'?'whisper':action==='openDining'?'opening':picked?'close':'continue'
+  const expected=action==='whisper'?'whisper':action==='openScene'?'opening':picked?'close':'continue'
   assert.ok(calls.some(e=>e.role==='writer' && e.presetId===expected))
   const pick=(row.input as {pick?: number | {kind:string}}).pick
-  const viaGM=action==='openDining'||(action==='respondDining'&&typeof pick==='object'&&pick.kind==='custom')
+  const viaGM=action==='openScene'||(action==='respondScene'&&typeof pick==='object'&&pick.kind==='custom')
   assert.equal(calls.some(e=>e.role==='gm'),viaGM)
   if(!live) {
     const model=action==='whisper'?'fast':settings!.read().slots.writer!.modelId
     const body=captures.findLast(c=>c.model===model && c.messages.some(m=>m.content.includes('本轮指定 '+expected)))
     assert.ok(body)
     assert.equal(body.messages[0].role,'system')
-    assert.equal(body.messages.at(-1)?.role,'user')
+    const inputIndex=expected==='whisper' ? -1 : -2
+    const input=body.messages.at(inputIndex)
+    assert.equal(input?.role,'user')
+    assert.ok(input.content.includes('本轮指定 '+expected))
+    if(expected!=='whisper') {
+      const postHistory=body.messages.at(-1)
+      assert.equal(postHistory?.role,'system')
+      assert.ok(postHistory.content.includes('<think_format>'))
+    }
     assert.equal('tools' in body,false)
   }
   const providerCalls=calls.length
@@ -204,7 +214,7 @@ async function retryLimitedTurn(action:string,trigger:()=>Promise<void>,beforeRe
   return result
 }
 try {
-  await page.goto('http://127.0.0.1:'+hp)
+  await page.goto('http://127.0.0.1:'+hp+'/?view=play')
   await f.locator('[data-title-action="enter"]').click()
   await f.getByRole('button',{name:'跳过，直接进舱'}).click()
   const frame=page.frames().find(f=>f.url().includes('hosted=1'))!
@@ -248,8 +258,8 @@ try {
     }).observe(dialogue,{subtree:true,childList:true,characterData:true})
     return seen
   })
-  const opening=await runTurn('openDining',async()=>{
-    await sendAndWait('enterDining',()=>f.locator('#actionConfirm [data-answer="accept"]').click())
+  const opening=await runTurn('openScene',async()=>{
+    await sendAndWait('enterScene',()=>f.locator('#actionConfirm [data-answer="accept"]').click())
     await f.locator('#agentPresence').getByRole('heading',{name:'正在写下相处的第一幕'}).waitFor({timeout:3000})
     assert.equal(await f.locator('.stage[data-scene="prelude"] #dialog').isVisible(),false)
     if(!live) await page.screenshot({path:join(out,'dining-opening-loading.png')})
@@ -263,7 +273,7 @@ try {
   await readPages(opening.beats)
   assert.equal(count(),before);assert.equal(commands.length,sent)
   const input=f.getByRole('textbox',{name:'自由回应'})
-  const continuation=await runTurn('respondDining',async()=>{
+  const continuation=await runTurn('respondScene',async()=>{
     if(live) {await input.fill('我把杯子移到光底下，你看见什么了？');await input.press('Enter')}
     else await options.getByText('把水放近',{exact:true}).click()
   })
@@ -279,7 +289,7 @@ try {
   await page.mouse.move(760,200)
   await page.screenshot({path:join(out,'dining-choice.png')})
   if(!live) await page.screenshot({path:join(out,'dining-choice-detail.png'),clip:{x:1040,y:210,width:360,height:365}})
-  const end=await runTurn('respondDining',()=> (live ? leaveScene : suggestion).click())
+  const end=await runTurn('respondScene',()=> (live ? leaveScene : suggestion).click())
   if(!live) {
     const deadline=Date.now()+20000
     while(!ledger.history('local').some(row=>row.action==='commit_scene_settlement')) {
@@ -321,7 +331,7 @@ try {
       const turn=scene.locator('[data-turn-id="'+row.receipt.executionId+'"]')
       await turn.waitFor()
       assert.deepEqual(await turn.locator('.writer-page .line').allTextContents(),row.presentation.pages.flatMap(p=>p.blocks.map(b=>b.text)))
-      if (row.action==='openDining') assert.equal(await turn.locator('.player-message').count(),0)
+      if (row.action==='openScene') assert.equal(await turn.locator('.player-message').count(),0)
       else {
         assert.equal(await turn.locator('.ask-q').innerText(),row.presentation.display.text)
         if (row.presentation.display.playerOrigin?.method==='option') {
@@ -348,11 +358,12 @@ try {
   if(!live) settlementGate=new Promise(resolve=>{releaseSettlement=resolve})
   await input.fill(live?'我们今天就到这里吧，我送你回去休息。':'今天回去吧')
   declineFree=!live
-  const spoken=live ? await runTurn('respondDining',()=>input.press('Enter')) : await retryLimitedTurn('respondDining',()=>input.press('Enter'),async()=>{
+  const spoken=live ? await runTurn('respondScene',()=>input.press('Enter')) : await retryLimitedTurn('respondScene',()=>input.press('Enter'),async()=>{
     assert.equal(await f.locator('input[aria-label="自由回应"]').inputValue(),'今天回去吧')
     await f.getByRole('button',{name:'打开工作台调模型'}).click()
     await page.getByRole('heading',{name:'模型与供应商'}).waitFor()
-    await page.getByRole('combobox',{name:'Writer',exact:true}).selectOption({label:'本地替身 / writer-next'})
+    await page.getByRole('button',{name:'Writer',exact:true}).click()
+    await page.getByRole('menuitemradio',{name:'本地替身 / writer-next',exact:true}).click()
     await page.getByRole('button',{name:'保存设置'}).click()
     await retryButton.waitFor()
   })
@@ -361,10 +372,10 @@ try {
   const sayFarewell=()=>leaveScene.click()
   declineFarewell=!live
   let farewell
-  if (live) farewell=await runTurn('respondDining',sayFarewell)
+  if (live) farewell=await runTurn('respondScene',sayFarewell)
   else {
     const before=current().checkpointId
-    const failed=await sendAndWait('respondDining',async()=>{
+    const failed=await sendAndWait('respondScene',async()=>{
       await sayFarewell()
       await f.locator('#dialog[data-agent-loading="true"]').waitFor()
     },500)
@@ -407,7 +418,7 @@ try {
     assert.deepEqual(await duplicate(),{status:409,body:{code:'HEAD_STALE',retryable:true}})
     const attempts=ledger.executions('local',current().branchId).filter(item=>{
       const start=item.events[0]?.data as {expectedCheckpointId?:string;action?:string}
-      return start?.expectedCheckpointId===before && start.action==='respondDining'
+      return start?.expectedCheckpointId===before && start.action==='respondScene'
     })
     assert.deepEqual(attempts.map(item=>item.status),['failed','failed','done'])
     const turn=read().turn!
@@ -423,14 +434,14 @@ try {
     releaseSettlement!()
     await retryButton.waitFor()
     assert.equal(read().snapshots.length,0)
-    await sendAndWait('retryDiningNotes',()=>retryButton.click())
+    await sendAndWait('retrySceneNotes',()=>retryButton.click())
   }
   await f.locator('#ledgerEnter').waitFor();assert.equal(read().snapshots.length,1)
   await page.screenshot({path:join(out,'dining-journal.png')})
   await f.locator('#ledgerEnter').click()
   await f.locator('#stage[data-mode="web"]').waitFor()
   const needsConfirm=read().inspiration>0
-  const finished=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action==='finishDiningSeason')
+  const finished=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action==='finishSceneSeason')
   await f.locator('.web__finish').click()
   if(needsConfirm) await f.locator('#actionConfirm [data-answer="accept"]').click()
   await f.locator('#agentPresence').getByRole('heading',{name:'正在整理本季星图'}).waitFor()
@@ -439,8 +450,8 @@ try {
   await verifyPublicFloors(true)
   assert.equal(read().slice,6)
   if(!live) assert.equal(read().inspirationBonus,2)
-  assert.equal(commands.filter(x=>x==='enterDining').length,1)
-  assert.equal(commands.filter(x=>x==='openDining').length,1)
+  assert.equal(commands.filter(x=>x==='enterScene').length,1)
+  assert.equal(commands.filter(x=>x==='openScene').length,1)
   if(!live) assert.ok(captures.some(c=>c.model==='gm' && c.messages.at(-1)?.content.includes('今天回去吧')))
   assert.deepEqual(errors,[])
   if(!live) {
@@ -464,6 +475,7 @@ try {
     assert.equal(await child.getAttribute('aria-checked'),'true')
     assert.equal(captures.length,modelCalls)
   }
+  if (!live) await (await import('./rooms-ui')).verifyRooms(browser,out,free)
   console.log('verified real iframe P1, local pages +0, A/B choices, both closing orders, four wire samples and shared retry budget')
 } catch(e) {
   console.error('commands',commands,'phase',read().phase,'background',ledger.pendingError('local')?'failed':'idle')

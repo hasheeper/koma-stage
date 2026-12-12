@@ -89,8 +89,8 @@ async function fixture(write: () => Promise<string>, options: {
   )
   const ledger = new Ledger(db, extension, info.release, models)
   // Seed an actual room choice checkpoint through the deterministic game API.
-  const entered = extension.apply(extension.initial(), 'enterDining', {}).state
-  const opened = extension.apply(entered, 'openDining', {}, undefined, {
+  const entered = extension.apply(extension.initial(), 'enterScene', { room: 'dining' }).state
+  const opened = extension.apply(entered, 'openScene', {}, undefined, {
     brief: { focus: '光', relatedStars: ['光'], direction: '看看杯子', tone: '轻声' },
     beats: [
       {
@@ -104,7 +104,7 @@ async function fixture(write: () => Promise<string>, options: {
   const view = ledger.mount('test', 'surface', opened)
   const cmd = {
     ...view,
-    action: 'respondDining',
+    action: 'respondScene',
     clientRequestId: 'player-response',
     expectedCheckpointId: view.checkpointId,
     payload: { pick: { kind: 'custom', text } },
@@ -138,7 +138,7 @@ it('自由回应由 GM 自选查星并委派纯 Writer，整轮多幕与同一�
     )
     .parse(floor.presentation.turns)
   expect(turns[0].value.beats.map((b) => b.text)).toEqual(['我把手放在杯边。', '它在抖。'])
-  expect(turns[0].value.beats[1]).toMatchObject({ expression: 'curious', glassTouch: true })
+  expect(turns[0].value.beats[1]).toMatchObject({ expression: 'curious', glassTouch: false })
   const checkpoint = z
     .object({
       game: z.object({

@@ -51,7 +51,7 @@ it('restores the active scene at the inherited checkpoint and isolates its injec
   const b=fork.snapshot.branchId
   expect(fork.snapshot).toMatchObject({checkpointId:first.receipt.checkpointId,activeZone:{zoneId,zoneTurn:1}})
   expect(ledger.history('local').map(f=>f.id)).not.toContain(second.receipt.floorId)
-  const alternate=await issue('respondDining',{pick:{kind:'custom',text:forkLine}})
+  const alternate=await issue('respondScene',{pick:{kind:'custom',text:forkLine}})
   expect(alternate.snapshot.activeZone).toMatchObject({zoneId,zoneTurn:2})
   expect(mist(ledger.history('local')[0].presentation.pages[0])).toMatchObject({active:true,reason:'本场第 2 轮由导演点亮',content:expect.stringContaining('以太迷雾')})
   expect(ledger.readCheckpoint(alternate.receipt.checkpointId!)).toMatchObject({zone:{activeLore:[{bookId:'norrens',entryId:'mist-sea',turn:2}]}})
@@ -61,7 +61,7 @@ it('restores the active scene at the inherited checkpoint and isolates its injec
   expect(mist(ledger.history('local')[0].presentation.pages[0])).not.toHaveProperty('content')
   expect(notes(ledger.history('local')[0].presentation.pages[0])).toEqual([{turn:2,text:windowNote}])
   expect(ledger.history('local').map(f=>f.id)).not.toContain(alternate.receipt.floorId)
-  await issue('respondDining',{pick:{kind:'close'}}) // Explicit “合上手记” action.
+  await issue('respondScene',{pick:{kind:'close'}}) // Explicit “合上手记” action.
   expect(ledger.view('local').activeZone).toBeNull()
   await issue('switch',{branchId:b})
   expect(ledger.view('local')).toMatchObject({checkpointId:alternate.receipt.checkpointId,activeZone:{zoneId,zoneTurn:2}})
@@ -70,7 +70,7 @@ it('restores the active scene at the inherited checkpoint and isolates its injec
 it('freezes emitted lore only in requests and adopted pages, and serves unsent static notes from the matching work',async()=>{
   const {ledger,info}=await fixture()
   const host=api(ledger,info,'/surface','local')
-  const gm=executionEvent.array().parse(ledger.history('local').find(f=>f.action==='respondDining')!.evidence).find(e=>e.kind==='model_start')!
+  const gm=executionEvent.array().parse(ledger.history('local').find(f=>f.action==='respondScene')!.evidence).find(e=>e.kind==='model_start')!
   const messages=z.object({messages:z.object({role:z.string(),content:z.unknown()}).array()}).parse(gm.data).messages
   const parts=z.array(z.object({text:z.string()})).parse(messages.find(m=>m.role==='user')!.content)
   const task=JSON.parse(parts[0].text)

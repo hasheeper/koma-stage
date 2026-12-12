@@ -16,16 +16,10 @@ const props = defineProps<{
   active: boolean
   hiddenEar: boolean
 }>()
-const emit = defineEmits<{ close: []; ear: []; modelsClosed:[] }>()
+const emit = defineEmits<{ close: []; launcher: []; ear: []; modelsClosed:[] }>()
 const { config, current, rows, records, cancel, action, replay, working } = props.desk
 const editing = ref(false)
 const settings = props.desk.models
-const modelLabels = computed(() => {
-  const value = settings.current.value
-  if (!value) return config.value?.modelLabels ?? []
-  const models = [value.slots.gm?.modelId, value.slots.writer?.modelId]
-  return [value.mode === 'mock' ? 'Mock' : 'Live', ...models.filter((id): id is string => !!id)]
-})
 let opener: 'header' | 'picker' = 'header'
 function openSettings(source: typeof opener) {
   opener = source
@@ -112,6 +106,13 @@ const activeTurn = computed(() =>
     (t) => t.status === 'running' && t.events.at(-1)?.mountEpoch === current.value?.mountEpoch,
   ),
 )
+const streamTurns = computed(() => inZone.value?.turns ?? grouped.value.main)
+const showingProgress = computed(() => {
+  const turn = activeTurn.value
+  if (!turn || editing.value || sheet.value || stream.value?.away) return false
+  if (streamTurns.value.includes(turn)) return true
+  return !inZone.value && Array.from(grouped.value.zones.values()).some(zone => zone.settlement === turn)
+})
 const allAnchors = ref(false),
   inspecting = ref(''),
   stopping = ref('')
@@ -140,6 +141,7 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
     <StageModelSettings v-if="editing && settings.current.value" :center="settings" @back="back" />
     <div v-show="!editing" class="inspector-body">
     <StageHeader
+      @launcher="emit('launcher')"
       v-show="!sheet"
       :manage-models="!!settings.current.value"
       @settings="openSettings('header')"
@@ -171,7 +173,8 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :active="active && !editing && !sheet"
       :key="current.mountEpoch + '/' + (selectedZone ?? '')"
       :branch="current.branchId"
-      :turns="inZone ? inZone.turns : grouped.main"
+      :turns="streamTurns"
+      :running-id="activeTurn?.id"
       :in-zone="!!inZone"
       :zones="grouped.zones"
       :active-zone-id="current.activeZone?.zoneId"
@@ -190,10 +193,12 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
     />
     </div>
     <StageStatusBar
-      :models="modelLabels"
+      v-if="!editing || activeTurn"
+      :models="config.modelLabels"
       :center="editing ? undefined : settings"
       @manage="openSettings('picker')"
-      :active="activeTurn"
+      :active="active ? activeTurn : undefined"
+      :show-stage="!showingProgress"
       :pending="stopping === activeTurn?.id"
       @stop="stop"
     />
@@ -207,7 +212,7 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
 </template>
 <style scoped>
 .inspector-body {display:flex;flex-direction:column;min-height:0;flex:1}
-.zone-title,.sheet-head strong {font:500 14px/20px var(--sans);color:var(--fg)}
-.sheet-head {display:flex;flex:none;align-items:center;gap:9px;height:48px;padding:0 12px 0 20px;border-bottom:1px solid var(--line);background:#202020}
+.zone-title,.sheet-head strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14px/20px var(--sans);color:var(--fg)}
+.sheet-head {display:flex;flex:none;align-items:center;gap:9px;height:48px;padding:0 12px 0 20px;border-bottom:1px solid var(--line);background:var(--topbar)}
 .sheet-head .icon-action:last-child {margin-left:auto}
 </style>

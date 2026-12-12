@@ -1,23 +1,29 @@
 :root {
   color-scheme: dark;
+  --stage-amber: #f5bd62;
+  --stage-amber-hover: #ffd580;
+  --stage-marker: #b39768;
   --canvas: #181818;
   --panel: #1b1b1b;
-  --raised: #242424;
-  --fg: #ededed;
+  --workspace: #1c1c1c;
+  --topbar: #202020;
+  --raised: #232323;
+  --selected: #292929;
+  --field: #151515;
+  --field-focus: #191919;
+  --fg: #f2f2f2;
   --fg-2: #c8c8c8;
-  --fg-3: #999;
+  --fg-3: #a3a3a3;
   --fg-4: #858585;
   --line: #303030;
   --line-2: #3b3b3b;
-  --hover: #303030;
-  --ask-hover: #303030;
-  --ask-glass: #222;
+  --hover: #323232;
+  --ask-hover: var(--hover);
+  --ask-glass: var(--raised);
   --glass-pop-bg: #202020;
   --glass-pop-shadow: 0 6px 22px #0005;
   --sh-1: 0 3px 12px #0004;
   --a: #c5c5c5;
-  --mark-mid: 0.64;
-  --mark-faint: 0.32;
   --err: #db9e95;
   --sans: 'Koma Rounded', 'PingFang SC', system-ui, sans-serif;
   --mono: 'JetBrains Mono Variable', 'Koma Rounded', monospace;
@@ -66,10 +72,38 @@ summary { list-style:none; }
 summary::-webkit-details-marker { display:none; }
 button:focus-visible,
 summary:focus-visible {
-  outline: 1px solid #a6a6a6;
+  outline: 1px solid var(--stage-amber);
   outline-offset: 2px;
 }
 button:hover:not(:disabled) {
+  color: var(--fg);
+}
+button.stage-primary:enabled {
+  background: #efefef;
+  color: var(--workspace);
+  border-color: transparent;
+}
+button.stage-primary:enabled:is(:hover, :focus-visible) {
+  background: #fff;
+  color: var(--workspace);
+}
+button.stage-continue:enabled {
+  background: #383838;
+  color: var(--fg);
+  border-color: transparent;
+}
+button.stage-continue:enabled:is(:hover, :focus-visible) {
+  background: #454545;
+  color: var(--fg);
+}
+.stage-segments {
+  background: var(--field);
+}
+.stage-segments > button {
+  color: var(--fg-3);
+}
+.stage-segments > button:is([aria-pressed=true], [aria-selected=true]) {
+  background: var(--hover);
   color: var(--fg);
 }
 iframe {
@@ -106,7 +140,7 @@ iframe {
   border-radius: 50%;
 }
 .ear i.busy {
-  background: #d7bc93;
+  background: var(--stage-amber);
 }
 .panel {
   position: fixed;
@@ -133,6 +167,28 @@ iframe {
 .panel::backdrop {
   background: #181818;
 }
+@keyframes stage-reveal {
+  from { opacity: 0; translate: 0 4px; }
+}
+@keyframes stage-sheen {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .panel .stage-working {
+      color: transparent;
+      background: linear-gradient(90deg, var(--fg-3) 25%, var(--fg) 50%, var(--fg-3) 75%) 150% 0 / 200% 100%;
+      background-clip: text;
+      animation: stage-sheen 2.4s linear infinite;
+    }
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ear i.busy { animation: stage-breathe 1.6s ease-in-out infinite; }
+  .panel .icon-action { transition: color var(--t1) var(--e), background-color var(--t1) var(--e); }
+}
+@keyframes stage-breathe { 50% { opacity: .5; } }
 .ico {
   width: var(--ico, 15px);
   height: var(--ico, 15px);
@@ -161,7 +217,7 @@ iframe {
   inset: auto;
   margin: 0;
   padding: 4px;
-  background: #202020;
+  background: var(--glass-pop-bg);
   color: var(--fg-2);
   border: 1px solid var(--line-2);
   border-radius: 10px;
@@ -186,10 +242,13 @@ iframe {
 }
 .menu-item:hover,
 .menu-item:focus-visible {
-  background: #303030;
+  background: var(--hover);
 }
 .menu-item .trailing {
   margin-left: auto;
+}
+.menu-item[aria-checked=true] .trailing {
+  color: var(--stage-amber);
 }
 .menu hr {
   border: 0;
@@ -249,7 +308,7 @@ code {
 .inspector-page {display:flex;min-height:0;flex:1;flex-direction:column}
 .page-tabs {display:flex;gap:20px;align-items:center;padding:4px 20px 0;border-bottom:1px solid var(--line)}
 .page-tabs button {min-height:32px;font-size:13px;color:var(--fg-3);border-bottom:1px solid transparent}
-.page-tabs button[aria-pressed=true] {color:var(--fg);border-color:#bdbdbd}
+.page-tabs button[aria-pressed=true] {color:var(--fg);border-color:var(--stage-marker)}
 .page-tabs small {margin-left:2px;font-size:12px;color:var(--fg-3)}
 .page-scroll {min-height:0;flex:1;padding:16px 20px;overflow:auto;overscroll-behavior:contain}
 
@@ -262,3 +321,13 @@ code {
 .ask-head-actions .icon-action::after,.sheet-head .icon-action:last-child::after {left:auto;right:0;transform:none}
 .ask-a-acts .icon-action:first-child::after,.ask-head>.icon-action::after,.sheet-head>.icon-action:first-child::after {left:0;transform:none}
 @media (hover:none) {.icon-action[data-tip]:not(:focus-visible)::after {display:none}}
+.stage-prompt {width:min(380px,92vw);padding:22px;background:var(--raised);color:var(--fg);
+  border:1px solid #393939;border-radius:12px;box-shadow:0 14px 44px #0007}
+.stage-prompt::backdrop {background:#0007}
+.stage-prompt p {margin-top:9px;color:#aaa;overflow-wrap:anywhere}
+.stage-prompt input {display:block;width:100%;padding:8px 10px;color:var(--fg);background:var(--field);
+  border:1px solid var(--line-2);border-radius:6px;font:inherit;margin-top:16px;outline:none}
+.stage-prompt input:focus {border-color:var(--stage-marker);background:var(--field-focus)}
+.stage-prompt footer {display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.stage-prompt footer button {padding:5px 14px;border-radius:6px;background:var(--hover)}
+.stage-prompt footer button.danger {color:var(--err)}

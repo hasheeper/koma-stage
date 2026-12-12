@@ -31,7 +31,18 @@ export const sceneProposal = {
   ],
 }
 
-export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, beforeSettlement?:()=>Promise<void>) {
+// Reproduce the published 0.5.0 command names in the isolated fixture's history.
+export function asDiningHistory(db:ReturnType<typeof database>) {
+  for(const name of ['enter','open','respond']) {
+    const old=name+'Dining', current=name+'Scene'
+    db.prepare(`UPDATE execution_events SET data=json_set(data,'$.action',?)
+      WHERE seq=1 AND json_extract(data,'$.action')=?`).run(old,current)
+    db.prepare('UPDATE floors SET action=? WHERE action=?').run(old,current)
+  }
+  db.prepare("UPDATE floors SET input='{}' WHERE action='enterDining'").run()
+}
+
+export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, beforeSettlement?:()=>Promise<void>, beforeWriter?:()=>void) {
   const surfaceRoot = resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root = resolve(surfaceRoot,'dist-koma/lutie.koma-app')
   const {extension,info,inspector} = await loadApp(root,options)
@@ -50,8 +61,8 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
       await beforeSettlement?.()
       return ask('commit_scene_settlement',sceneProposal)
     }
-    if (event.action==='finishDiningSeason') return ask('advance_season',{nextSeasonMemo:'再听听杯沿和窗上的雨声。'})
-    const entering = event.action==='openDining'
+    if (event.action==='finishSceneSeason') return ask('advance_season',{nextSeasonMemo:'再听听杯沿和窗上的雨声。'})
+    const entering = event.action==='openScene'
     const tools=args.prompt.flatMap(m=>m.role==='tool'?m.content.map(c=>'toolName' in c?c.toolName:''):[])
     const pick=event.payload.pick?.text
     const target=pick===forkLine?'迷雾海的航路':pick
@@ -70,6 +81,7 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
       focus:'光',relatedStars:['光','水'],direction:'从杯底经过的亮纹开始。',tone:'轻声',
     }:null})
   },async args=>{
+    beforeWriter?.()
     const prompt=JSON.stringify(args.prompt)
     const text = prompt.includes('仅修复以下原文的格式') ? adopted
       : prompt.includes('本轮指定 whisper') ? '<lutie>亮着呢。</lutie><cue expr="curious"/>'
@@ -88,8 +100,8 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
   }
   await issue('prologueSeen')
   await issue('whisper',{input:'观察窗那边，也亮着吗？'})
-  await issue('enterDining')
-  const first=await issue('openDining')
-  const second=await issue('respondDining',{pick:{kind:'custom',text:windowLine}})
+  await issue('enterScene',{room:'dining'})
+  const first=await issue('openScene')
+  const second=await issue('respondScene',{pick:{kind:'custom',text:windowLine}})
   return {db,ledger,issue,first,second,root,surfaceRoot,info,inspector}
 }

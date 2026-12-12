@@ -1,5 +1,5 @@
 import type {InspectorStyle} from './inspector'
-import { resolve, relative, extname } from 'node:path'
+import { resolve, relative, extname, basename } from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -8,32 +8,26 @@ import { Hono, type Context } from 'hono'
 import { getMimeType } from 'hono/utils/mime'
 import type { Manifest } from '@koma/protocol'
 import type { Ledger } from './ledger'
-import { inside } from './app-package'
-import { api } from './http'
+import { inside,verifyApp } from './app-package'
+import type { DatabaseSync } from 'node:sqlite'
+import type { ModelSettings } from './model-settings'
+import { api,settingsApi } from './http'
 
-export async function serveStage<S>(ledger: Ledger<S>, info: Manifest, options: {
+type Options = {
   root: string; surfaceRoot: string; port: number; surfacePort: number; devUrl?: string; inspector: boolean; resumeSurface?:boolean; presentationRoot?:string; vocabulary?:InspectorStyle; modelLabels?:string[]
-}) {
-  const {root,surfaceRoot,port,surfacePort,devUrl,inspector} = options
+}
+export async function serveStage<S>(ledger:Ledger<S>,info:Manifest,options:Options) {
+  const {hostServer,surfaceServers}=await serveLibrary([{
+    ...options,info,load:async()=>({ledger,vocabulary:options.vocabulary}),
+  }],options.port,options.inspector,ledger.db,ledger.settings)
+  return {hostServer,surfaceServer:surfaceServers[0]}
+}
+type Registration<S>=Options & {info?:Manifest;load:()=>Promise<{ledger:Ledger<S>;vocabulary?:InspectorStyle}>}
+
+export async function serveLibrary<S>(works:Registration<S>[],port:number,inspector:boolean,db:DatabaseSync,settings?:ModelSettings) {
   const workbench = resolve(import.meta.dirname, '../../workbench/dist')
   const hostname = '127.0.0.1'
-  const origin = 'http://' + hostname + ':' + port,
-    surfaceOrigin = 'http://' + hostname + ':' + surfacePort
-  const entry = await inside(surfaceRoot, info.entries.surface)
-  const surfaceURL = devUrl
-    ? new URL(devUrl)
-    : new URL(relative(surfaceRoot, entry), surfaceOrigin + '/')
-  if (
-    surfaceURL.protocol !== 'http:' ||
-    !['127.0.0.1', 'localhost', '[::1]'].includes(surfaceURL.hostname) ||
-    surfaceURL.username ||
-    surfaceURL.password
-  )
-    throw Error('开发入口须使用本机 HTTP 服务')
-  surfaceURL.searchParams.set('hosted', '1')
-  surfaceURL.searchParams.set('hostOrigin', origin)
-  if(options.resumeSurface) surfaceURL.searchParams.set('entry','resume')
-
+  const origin = 'http://'+hostname+':'+port
   function localSite(expected: string) {
     const app = new Hono()
     app.use('*', async (c, next) => {
@@ -70,25 +64,82 @@ export async function serveStage<S>(ledger: Ledger<S>, info: Manifest, options: 
       return c.notFound()
     }
   }
-  const site = localSite(surfaceOrigin)
-  site.use('*', async (c, next) => {
-    c.header('Content-Security-Policy', 'frame-ancestors ' + origin)
-    await next()
-  })
-  site.get('*', (c) => {
-    const path = c.req.path.slice(1)
-    return asset(c, Object.hasOwn(info.entries.shared ?? {},path) ? root : surfaceRoot,true)
-  })
-  const surfaceServer = devUrl
-    ? undefined
-    : serve({ hostname, port: surfacePort, fetch: site.fetch })
-  const host = localSite(origin)
-  const recapRulesFile=options.vocabulary?.stream?.recapRulesFile
-  host.route('/', api(ledger, info, surfaceURL.href, 'local', inspector,options.vocabulary,options.modelLabels,
-    recapRulesFile ? async()=>JSON.parse(await readFile(await inside(options.presentationRoot ?? root,recapRulesFile),'utf8')) : undefined))
+  const host=localSite(origin)
+  if (!inspector) host.get('/',c=>c.req.query('view') ? asset(c,workbench) : c.redirect('/?view=play'))
+  const surfaceServers:ReturnType<typeof serve>[]=[]
+  const apps:{key:string;appId:string;release:string;title:string;cover?:string;problem?:string}[]=[]
+  if (inspector && settings) host.route('/',settingsApi(settings))
+  const recent=db.prepare(`SELECT s.id,s.name,s.lastPlayed,b.name AS branch,b.id AS branchId,b.head
+    FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.app=? AND s.release=?
+    AND s.archivedAt IS NULL AND b.archivedAt IS NULL ORDER BY s.lastPlayed DESC,s.rowid DESC`)
+  host.get('/api/apps',c=>c.json({modelsEnabled:inspector && !!settings,apps:apps.map(item=>{
+    const sessions=item.problem ? [] : recent.all(item.appId,item.release)
+    return {...item,count:sessions.length,recent:sessions.slice(0,10).map(s=>({...s,name:s.name || '本地观测'}))}
+  })}))
+  for (const [index,options] of works.entries()) {
+    const {root,surfaceRoot,surfacePort,devUrl}=options
+    const key=String(index)
+    try {
+      const info=options.info ?? (await verifyApp(root)).info
+      if (apps.some(app=>app.appId===info.appId && app.release===info.release))
+        throw Error('该版本已注册')
+      const entry=await inside(surfaceRoot,info.entries.surface)
+      const surfaceOrigin='http://'+hostname+':'+surfacePort
+      const surfaceURL=devUrl ? new URL(devUrl) : new URL(relative(surfaceRoot,entry),surfaceOrigin+'/')
+      if (surfaceURL.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(surfaceURL.hostname) ||
+        surfaceURL.username || surfaceURL.password) throw Error('开发入口须使用本机 HTTP 服务')
+      surfaceURL.searchParams.set('hosted','1')
+      surfaceURL.searchParams.set('hostOrigin',origin)
+      if(options.resumeSurface) surfaceURL.searchParams.set('entry','resume')
+      let cover:string|undefined
+      const file=info.catalog?.cover
+      if (file && /\.(webp|png|jpe?g|avif)$/i.test(file)) {
+        const picture=await inside(root,file)
+        cover='/api/covers/'+key
+        host.get(cover,async()=>new Response(await readFile(picture),{headers:{'Content-Type':getMimeType(extname(file))!}}))
+      }
+      apps.push({key,appId:info.appId,release:info.release,title:info.catalog?.title ?? info.appId,cover})
+      if (!devUrl) {
+        const site=localSite(surfaceOrigin)
+        site.use('*',async(c,next)=>{
+          c.header('Content-Security-Policy','frame-ancestors '+origin)
+          await next()
+        })
+        site.get('*',c=>asset(c,Object.hasOwn(info.entries.shared ?? {},c.req.path.slice(1)) ? root : surfaceRoot,true))
+        surfaceServers.push(serve({hostname,port:surfacePort,fetch:site.fetch}))
+      }
+      async function runtime() {
+        const {ledger,vocabulary}=await options.load()
+        const rules=vocabulary?.stream?.recapRulesFile
+        return api(ledger,info,surfaceURL.href,index===0 ? 'local' : 'local-'+info.appId+'-'+info.release,
+          inspector,vocabulary,options.modelLabels,rules ?
+            async()=>JSON.parse(await readFile(await inside(options.presentationRoot ?? root,rules),'utf8')) : undefined)
+      }
+      let runtimeApi:ReturnType<typeof runtime>|undefined
+      const prefix=index===0 ? '' : '/works/'+key
+      host.get(prefix+'/api/apps/'+encodeURIComponent(info.appId)+'/sessions',async c=>{
+        const routes=await (runtimeApi ??= runtime())
+        return routes.request('/api/sessions')
+      })
+      host.all(prefix+'/api/*',async c=>{
+        try {
+          const routes=await (runtimeApi ??= runtime())
+          const url=new URL(c.req.url)
+          url.pathname=url.pathname.slice(prefix.length)
+          return routes.fetch(prefix ? new Request(url,c.req.raw) : c.req.raw)
+        } catch {
+          runtimeApi=undefined
+          return c.json({message:'作品加载失败，请核对作品版本与入口。'},503)
+        }
+      })
+    } catch (error) {
+      apps.push({key,title:basename(root),appId:'',release:'',problem:
+        error instanceof Error && /^(作品|共享|该版本|开发入口)/.test(error.message) ? error.message : '作品清单或资源不完整'})
+    }
+  }
   host.get('*', (c) => asset(c, workbench))
   const hostServer = serve({ hostname, port, fetch: host.fetch }, () =>
     console.log('Koma Stage ' + origin),
   )
-  return {hostServer,surfaceServer}
+  return {hostServer,surfaceServers}
 }

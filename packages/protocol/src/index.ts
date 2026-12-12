@@ -55,7 +55,28 @@ export const snapshot = identity.extend({
 })
 export type Snapshot = z.infer<typeof snapshot>
 export const hello = z.object({ type: z.literal('hello'), versions: z.array(z.int()), mountId: id })
+export const saveSummary = z.object({
+  label: id,
+  excerpt: z.string().optional(),
+  meta: wireJson.optional(),
+})
+export type SaveSummary = z.infer<typeof saveSummary>
+export const saveSlot = z.object({
+  id, branchId:id, checkpointId:id, branchName:id, savedAt:z.int(), version:id,
+  note:z.string(), atHead:z.boolean(), summary:saveSummary,
+})
+export const folio = z.object({
+  auto:saveSummary, savedAt:z.int().nullable(), slots:saveSlot.array(),
+})
+export type Folio = z.infer<typeof folio>
+export const folioRequest = identity.extend({
+  type:z.literal('ui.folio'), requestId:id, expectedCheckpointId:id,
+  operation:z.enum(['list','save','load','note','delete']),
+  slot:id.optional(), version:id.nullable().optional(), note:z.string().optional(),
+})
+export type FolioRequest = z.infer<typeof folioRequest>
 export const init = snapshot.extend({
+  entryIntent:z.enum(['title','resume']).optional(),
   type: z.literal('init'),
   version: z.literal(1),
   appId: id,
@@ -121,9 +142,12 @@ export const down = z.discriminatedUnion('type', [
   identity.extend({ type: z.literal('ui.surface.restoreFocus') }),
   identity.extend({ type: z.literal('ui.inspector.configured'), requestId: id }),
   surfaceRetry,
+  identity.extend({type:z.literal('ui.folio.result'), requestId:id, folio:folio.optional(), error:z.string().optional()}),
 ])
 export const up = z.discriminatedUnion('type', [
   command.extend({ type: z.literal('command') }),
+  folioRequest,
+  identity.extend({ type:z.literal('ui.launcher') }),
   identity.extend({ type: z.literal('ready') }),
   identity.extend({ type: z.literal('ui.inspector.toggle') }),
   identity.extend({ type: z.literal('ui.inspector.configure'), requestId: id }),
@@ -156,6 +180,7 @@ export function inspectorKey(e: KeyboardEvent, mac: boolean) {
 export const manifest = z.object({
   appId: id,
   release: id,
+  catalog:z.object({title:id,cover:id.optional()}).optional(),
   protocolVersion: z.literal(1),
   viewSchemaVersion: z.literal(1),
   entries: z.object({
@@ -225,6 +250,8 @@ export interface KomaApp<S> {
   initial(): S
   state: z.ZodType<S>
   projectView(state: S): unknown
+  projectSaveSummary?(state: S): SaveSummary
+  saveSlots?: readonly string[]
   activeZone?(state: S): ZoneRef | null
   /** Successful actions in this list always materialize a floor in the calling transaction. */
   floorActions?: readonly string[]

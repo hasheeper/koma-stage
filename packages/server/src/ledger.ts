@@ -18,7 +18,7 @@ import {
   type Json,
   type KomaApp,
   type Receipt,
-  type Snapshot,
+  type Snapshot, saveSummary, type FolioRequest, type Folio, type SaveSummary,
   type errorCode,
 } from '@koma/protocol'
 import { branchName, canonical, hash, transaction } from './database'
@@ -91,6 +91,11 @@ function recapEvidence(evidence: Json, toolName: string) {
 function record(value: Json | undefined) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
 }
+export const saveTarget=z.object({
+  branchId:z.string().min(1),expectedHead:z.string().min(1),checkpointId:z.string().optional(),
+  slot:z.string().optional(),version:z.string().optional(),fork:z.boolean().optional(),
+})
+type SaveTarget=z.infer<typeof saveTarget>
 type Session = Identity & { revision: number; checkpointId: string; release: string; app: string }
 export class BranchQueue {
   private tails = new Map<string, Promise<void>>()
@@ -122,7 +127,8 @@ export class Ledger<S> {
     readonly models?: ModelAccess,
     readonly demo=false,
     readonly settings?: ModelSettings,
-  ) { this.journal=new Journal(db) }
+    journal?: Journal,
+  ) { this.journal=journal ?? new Journal(db) }
   private readonly statements = new Map<string, StatementSync>()
   private statement(sql: string) {
     let stmt = this.statements.get(sql)
@@ -134,7 +140,7 @@ export class Ledger<S> {
   }
   private session(id: string): Session {
     const row = this.statement(
-      'SELECT s.id sessionId,s.mountId,s.branchId,s.mountEpoch,s.revision,s.release,s.app,b.head checkpointId FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.id=?',
+      'SELECT s.id sessionId,s.mountId,s.branchId,s.mountEpoch,s.revision,s.release,s.app,b.head checkpointId FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.id=? AND s.archivedAt IS NULL AND b.archivedAt IS NULL',
     ).get(id)
     if (!row || row.app !== this.extension.appId || row.release !== this.release)
       return reject('MOUNT_STALE')
@@ -178,35 +184,180 @@ export class Ledger<S> {
     const branch = source
       ? Number(this.statement('SELECT max(branchNumber)+1 AS n FROM branches WHERE sessionId=? AND openingNumber=?').get(sessionId,opening)!.n)
       : 0
-    this.statement('INSERT INTO branches(id,sessionId,name,head,openingNumber,branchNumber) VALUES(?,?,?,?,?,?)')
-      .run(id,sessionId,branchName(opening,branch),head,opening,branch)
+    this.statement(`INSERT INTO branches(id,sessionId,name,head,openingNumber,branchNumber,sourceBranchId,sourceCheckpointId,updatedAt)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(id,sessionId,branchName(opening,branch),head,opening,branch,source ?? null,source ? head : null,Date.now())
+    if (source) this.statement(`
+      INSERT INTO branch_public_reads(branchId,executionId)
+      WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+      SELECT ?,e.id FROM executions e WHERE e.sessionId=? AND e.status='done'
+        AND json_array_length(e.receipt,'$.publicReplies')>0 AND json_type(e.receipt,'$.floorId')='null'
+        AND json_extract(e.receipt,'$.checkpointId') IN path
+        AND (e.branchId=? OR e.id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?))
+    `).run(head,id,sessionId,source,source)
     return id
   }
-  mount(sessionId: string, mountId: string, initial?: S) {
-    const view = transaction(this.db, () => {
-      if (!this.statement('SELECT id FROM sessions WHERE id=?').get(sessionId)) {
-        this.statement("INSERT INTO sessions(id,app,release,mountId) VALUES(?,?,?,'')").run(
-          sessionId,
-          this.extension.appId,
-          this.release,
-        )
-        const head = this.saveCheckpoint(
-          sessionId,
-          null,
-          null,
-          initial ?? this.extension.initial(),
-          '起始观测',
-        )
-        const branch = this.createBranch(sessionId,head)
-        this.statement('UPDATE sessions SET branchId=? WHERE id=?').run(branch, sessionId)
+  private initialize(sessionId:string,name:string,initial?:S) {
+    this.statement("INSERT INTO sessions(id,app,release,mountId,name,lastPlayed) VALUES(?,?,?,'',?,?)")
+      .run(sessionId,this.extension.appId,this.release,name,Date.now())
+    const head=this.saveCheckpoint(sessionId,null,null,initial ?? this.extension.initial(),'起始观测')
+    const branch=this.createBranch(sessionId,head)
+    this.statement('UPDATE sessions SET branchId=? WHERE id=?').run(branch,sessionId)
+  }
+  createSession(id:string,name:string) {
+    return transaction(this.db,()=>{
+      if (!this.statement('SELECT 1 FROM sessions WHERE id=?').get(id)) this.initialize(id,name)
+      const session=this.session(id)
+      return {id,branchId:session.branchId,head:session.checkpointId}
+    })
+  }
+  private selectPoint(sessionId:string,target:SaveTarget) {
+    const row=this.statement('SELECT head,archivedAt FROM branches WHERE id=? AND sessionId=?')
+      .get(target.branchId,sessionId)
+    if (!row || (row.archivedAt && !target.slot)) return reject('INVALID_ACTION')
+    if (row.head!==target.expectedHead && !(target.slot && row.archivedAt)) return reject('HEAD_STALE')
+    const point=target.checkpointId ?? target.expectedHead
+    if (target.slot) {
+      const saved=this.statement('SELECT version FROM save_slots WHERE sessionId=? AND id=? AND branchId=? AND checkpointId=?')
+        .get(sessionId,target.slot,target.branchId,point)
+      if (!saved || saved.version!==target.version) return reject('HEAD_STALE')
+    }
+    if (point===row.head && !row.archivedAt && !target.fork) return target.branchId
+    if (!this.lineage(String(row.head)).some(p=>p.id===point)) return reject('INVALID_ACTION')
+    return this.createBranch(sessionId,point,target.branchId)
+  }
+  mount(sessionId:string,mountId:string,initial?:S,target?:SaveTarget) {
+    const view=transaction(this.db,()=>{
+      if (!this.statement('SELECT 1 FROM sessions WHERE id=?').get(sessionId)) {
+        if (target) return reject('INVALID_ACTION')
+        this.initialize(sessionId,'本地观测',initial)
       }
-      this.statement(
-        'UPDATE sessions SET mountId=?,mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=? AND mountId<>?',
-      ).run(mountId, sessionId, mountId)
+      const current=this.session(sessionId)
+      if (current.mountId!==mountId) {
+        const branchId=target ? this.selectPoint(sessionId,target) : current.branchId
+        this.statement(`UPDATE sessions SET branchId=?,mountId=?,mountEpoch=mountEpoch+1,revision=revision+1,lastPlayed=?
+          WHERE id=?`).run(branchId,mountId,Date.now(),sessionId)
+      }
       return this.view(sessionId)
     })
     this.refresh(view)
     return view
+  }
+  unmount(scope:Identity, confirmed:boolean) {
+    const session=this.current(scope)
+    const pending=this.extension.agent?.pending?.(this.readCheckpoint(session.checkpointId))
+    if (!confirmed && (pending || [...this.active.values()].some(t=>sameMount(t.scope,scope)))) return false
+    this.statement("UPDATE sessions SET mountId='',mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=?").run(scope.sessionId)
+    for (const task of this.active.values()) if (sameMount(task.scope,scope)) task.controller.abort()
+    this.errors.delete(scope.sessionId)
+    return true
+  }
+  summary(checkpointId:string):SaveSummary {
+    const state=this.readCheckpoint(checkpointId)
+    return saveSummary.parse(this.extension.projectSaveSummary?.(state) ?? {
+      label:this.statement('SELECT label FROM checkpoints WHERE id=?').get(checkpointId)?.label,
+    })
+  }
+  readFolio(sessionId:string):Folio {
+    const current=this.session(sessionId)
+    const branch=this.statement('SELECT updatedAt FROM branches WHERE id=?').get(current.branchId)!
+    const slots=this.statement(`SELECT s.*, b.name branchName,b.head,b.archivedAt FROM save_slots s
+      JOIN branches b ON b.id=s.branchId WHERE s.sessionId=? ORDER BY s.id`).all(sessionId)
+    return {
+      auto:this.summary(current.checkpointId),savedAt:branch.updatedAt===null ? null : Number(branch.updatedAt),
+      slots:slots.map(row=>({
+        id:String(row.id),branchId:String(row.branchId),branchName:String(row.branchName),
+        checkpointId:String(row.checkpointId),note:String(row.note),version:String(row.version),savedAt:Number(row.savedAt),
+        atHead:!row.archivedAt && row.head===row.checkpointId,summary:this.summary(String(row.checkpointId)),
+      })),
+    }
+  }
+  folio(request:FolioRequest) {
+    const {operation,sessionId,slot,version}=request
+    const result=transaction(this.db,():{folio:Folio;snapshot?:Snapshot}=>{
+      const current=this.checkHead(request,request.expectedCheckpointId)
+      if (!this.extension.saveSlots) return reject('INVALID_ACTION')
+      if (operation==='list') return {folio:this.readFolio(sessionId)}
+      if (!slot || !this.extension.saveSlots.includes(slot)) return reject('INVALID_ACTION')
+      const saved=this.statement(`SELECT s.*,b.head FROM save_slots s JOIN branches b ON b.id=s.branchId
+        WHERE s.sessionId=? AND s.id=?`).get(sessionId,slot)
+      if ((saved?.version ?? null)!==version) return reject('HEAD_STALE')
+      if (operation==='save') {
+        this.statement(`INSERT INTO save_slots(sessionId,id,branchId,checkpointId,savedAt,version) VALUES(?,?,?,?,?,?)
+          ON CONFLICT(sessionId,id) DO UPDATE SET branchId=excluded.branchId,checkpointId=excluded.checkpointId,
+          savedAt=excluded.savedAt,version=excluded.version,note=''`)
+          .run(sessionId,slot,current.branchId,current.checkpointId,Date.now(),randomUUID())
+      } else if (!saved) return reject('INVALID_ACTION')
+      else if (operation==='note') {
+        const note=Array.from((request.note ?? '').trim().replace(/\s+/gu,' ')).slice(0,28).join('')
+        this.statement('UPDATE save_slots SET note=?,version=? WHERE sessionId=? AND id=?').run(note,randomUUID(),sessionId,slot)
+      } else if (operation==='delete') {
+        this.statement('DELETE FROM save_slots WHERE sessionId=? AND id=?').run(sessionId,slot)
+      } else {
+        const branch=this.selectPoint(sessionId,{branchId:String(saved.branchId),expectedHead:String(saved.head),
+          checkpointId:String(saved.checkpointId),slot,version:String(saved.version)})
+        this.statement('UPDATE sessions SET branchId=?,mountEpoch=mountEpoch+1,revision=revision+1,lastPlayed=? WHERE id=?')
+          .run(branch,Date.now(),sessionId)
+        return {snapshot:this.view(sessionId),folio:this.readFolio(sessionId)}
+      }
+      return {folio:this.readFolio(sessionId)}
+    })
+    if (result.snapshot) this.refresh(result.snapshot)
+    return result
+  }
+  updateSlot(sessionId:string, input:Pick<FolioRequest,'slot'|'version'|'note'|'expectedCheckpointId'> & {operation:'save'|'note'|'delete'}) {
+    return this.folio({...this.session(sessionId),...input,type:'ui.folio',requestId:randomUUID()}).folio
+  }
+  directory() {
+    const sessions=this.statement(`SELECT id,name,lastPlayed,branchId FROM sessions
+      WHERE app=? AND release=? AND archivedAt IS NULL ORDER BY lastPlayed DESC,rowid DESC`)
+      .all(this.extension.appId,this.release)
+    return sessions.map(session=>{
+      const branches=this.statement(`SELECT id,name,head,sourceBranchId,sourceCheckpointId,openingNumber,updatedAt
+        FROM branches WHERE sessionId=? AND archivedAt IS NULL ORDER BY openingNumber DESC,branchNumber`).all(session.id)
+      return {
+        id:String(session.id),name:String(session.name || '本地观测'),lastPlayed:Number(session.lastPlayed),
+        branchId:String(session.branchId),
+        branches:branches.map(b=>{
+          const {label,excerpt}=this.summary(String(b.head))
+          const count=this.statement(`WITH RECURSIVE path(id) AS (
+            SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+            SELECT count(*) AS n FROM floors WHERE checkpointId IN path`).get(b.head)
+          return {id:String(b.id),name:String(b.name),head:String(b.head),label,excerpt,
+            source:b.sourceBranchId ? String(b.sourceBranchId) : null,point:b.sourceCheckpointId ? String(b.sourceCheckpointId) : null,
+            opening:Number(b.openingNumber),updatedAt:Number(b.updatedAt),floors:Number(count?.n)}
+        }),
+      }
+    })
+  }
+  branchPoints(sessionId:string,id:string) {
+    this.session(sessionId)
+    const branch=this.statement('SELECT head FROM branches WHERE sessionId=? AND id=? AND archivedAt IS NULL').get(sessionId,id)
+    if (!branch) return reject('INVALID_ACTION')
+    return this.lineage(String(branch.head)).map(row=>({id:String(row.id),label:String(row.label)}))
+  }
+  editDirectory(sessionId:string,branchId:string|undefined,name?:string) {
+    return transaction(this.db,()=>{
+      const current=this.session(sessionId)
+      if (branchId) this.branchPoints(sessionId,branchId)
+      if (name) {
+        if (branchId) this.statement('UPDATE branches SET name=? WHERE id=?').run(name,branchId)
+        else this.statement('UPDATE sessions SET name=? WHERE id=?').run(name,sessionId)
+        return
+      }
+      if ([...this.active.values()].some(t=>t.scope.sessionId===sessionId)) return reject('INVALID_ACTION')
+      if (!branchId) {
+        this.statement("UPDATE sessions SET archivedAt=?,mountId='',mountEpoch=mountEpoch+1 WHERE id=?").run(Date.now(),sessionId)
+        return
+      }
+      if (current.branchId===branchId) {
+        const next=this.statement(`SELECT id FROM branches WHERE sessionId=? AND id<>? AND archivedAt IS NULL
+          ORDER BY updatedAt DESC LIMIT 1`).get(sessionId,branchId)
+        if (!next) return reject('INVALID_ACTION')
+        this.statement("UPDATE sessions SET branchId=?,mountId='',mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=?")
+          .run(next.id,sessionId)
+      }
+      this.statement('UPDATE branches SET archivedAt=? WHERE id=?').run(Date.now(),branchId)
+    })
   }
   private lineage(head: string) {
     return this.statement(
@@ -321,6 +472,8 @@ export class Ledger<S> {
     })
   }
   executions(sessionId: string, branchId: string) {
+    this.session(sessionId)
+    if (!this.statement('SELECT 1 FROM branches WHERE sessionId=? AND id=? AND archivedAt IS NULL').get(sessionId,branchId)) return []
     const rows = this.journal.list(sessionId, branchId)
     if (!this.extension.describePlayer) return rows
     let lineage: Set<string> | undefined
@@ -348,7 +501,7 @@ export class Ledger<S> {
       viewSchemaVersion: 1,
       view: this.extension.projectView(state),
       activeZone: zoneRef.nullable().parse(this.extension.activeZone?.(state) ?? null),
-      branches: this.statement('SELECT id,name FROM branches WHERE sessionId=? ORDER BY openingNumber,branchNumber').all(
+      branches: this.statement('SELECT id,name FROM branches WHERE sessionId=? AND archivedAt IS NULL ORDER BY openingNumber,branchNumber').all(
         sessionId,
       ),
       checkpoints: this.lineage(session.checkpointId),
@@ -452,7 +605,7 @@ export class Ledger<S> {
   }
   private async start(c:Command, background=false, join?: (s:S)=>boolean) {
     const binding=this.settings?.capture()
-    const models=binding?.models ?? this.models
+    const models=binding?.mode==='mock' && this.models ? this.models : binding?.models ?? this.models
     const ticket=this.journal.begin(c,reject,binding && {mode:binding.mode,revision:binding.revision}, () => {
       if (background || !this.extension.describePlayer) return
       const head = this.current(c).checkpointId
@@ -497,20 +650,25 @@ export class Ledger<S> {
     const state=this.readCheckpoint(s.checkpointId)
     const next=this.extension.agent.pending(state)
     if (!next) { this.errors.delete(s.sessionId); return }
-    const key=JSON.stringify([s.sessionId,s.branchId,s.mountEpoch,next.decisionId])
+    // A remount must wait for the old attempt to release the same journal request.
+    const clientRequestId='background/'+next.decisionId
+    const key=JSON.stringify([s.sessionId,s.branchId,clientRequestId])
     if (this.jobs.has(key)) return
     this.errors.delete(s.sessionId)
     this.jobs.add(key)
-    const clientRequestId='background/'+next.decisionId
     const first=this.statement(`SELECT v.data FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
       WHERE e.sessionId=? AND e.branchId=? AND e.clientRequestId=?`).get(s.sessionId,s.branchId,clientRequestId)
     const expectedCheckpointId=first?String(JSON.parse(String(first.data)).expectedCheckpointId):s.checkpointId
     const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:{decisionId:next.decisionId}}
     void this.start(c,true).then(() => this.jobs.delete(key), error => {
       this.jobs.delete(key)
-      if (!this.db.isOpen) return
+      if (!this.db.isOpen || !this.statement("SELECT 1 FROM sessions WHERE id=? AND archivedAt IS NULL").get(s.sessionId)) return
       const current=this.session(s.sessionId)
-      if (!sameMount(current,s) || this.extension.agent?.pending?.(this.readCheckpoint(current.checkpointId))?.decisionId!==next.decisionId) return
+      if (!current.mountId || current.branchId!==s.branchId || this.extension.agent?.pending?.(this.readCheckpoint(current.checkpointId))?.decisionId!==next.decisionId) return
+      if (!sameMount(current,s)) {
+        this.refresh(this.view(s.sessionId))
+        return
+      }
       const executionId=error instanceof Rejected ? error.executionId : undefined
       const scope={sessionId:s.sessionId,branchId:s.branchId,mountId:s.mountId,mountEpoch:s.mountEpoch}
       this.errors.set(s.sessionId,{scope,decisionId:next.decisionId,executionId})
@@ -588,7 +746,7 @@ export class Ledger<S> {
           .parse(c.payload)
         let branchId = p.branchId
         if (c.action === 'switch') {
-          const target = this.statement('SELECT head FROM branches WHERE id=? AND sessionId=?').get(
+          const target = this.statement('SELECT head FROM branches WHERE id=? AND sessionId=? AND archivedAt IS NULL').get(
             branchId ?? '',
             c.sessionId,
           )
@@ -603,14 +761,6 @@ export class Ledger<S> {
           if (!this.lineage(head).some((p) => p.id === checkpointId)) return reject('INVALID_ACTION')
           branchId = this.createBranch(c.sessionId,checkpointId,c.branchId)
         }
-        if (c.action === 'fork') this.db.prepare(`
-          INSERT INTO branch_public_reads(branchId,executionId)
-          WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
-          SELECT ?,e.id FROM executions e WHERE e.sessionId=? AND e.status='done'
-            AND json_array_length(e.receipt,'$.publicReplies')>0 AND json_type(e.receipt,'$.floorId')='null'
-            AND json_extract(e.receipt,'$.checkpointId') IN path
-            AND (e.branchId=? OR e.id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?))
-        `).run(checkpointId,branchId!,c.sessionId,c.branchId,c.branchId)
         this.statement(
           'UPDATE sessions SET branchId=?,mountEpoch=mountEpoch+1,revision=revision+1 WHERE id=?',
         ).run(branchId!, c.sessionId)
@@ -633,8 +783,8 @@ export class Ledger<S> {
                 ...(staged?.presentations.length && {turns:staged.presentations})}),executionId)
         }
         if (
-          this.statement('UPDATE branches SET head=? WHERE id=? AND sessionId=? AND head=?').run(
-            checkpointId,
+          this.statement('UPDATE branches SET head=?,updatedAt=? WHERE id=? AND sessionId=? AND head=?').run(
+            checkpointId, Date.now(),
             c.branchId,
             c.sessionId,
             head,
@@ -643,6 +793,7 @@ export class Ledger<S> {
           return reject('HEAD_STALE')
         this.statement('UPDATE sessions SET revision=revision+1 WHERE id=?').run(c.sessionId)
       }
+      this.statement('UPDATE sessions SET lastPlayed=? WHERE id=?').run(Date.now(),c.sessionId)
       const receipt: Receipt = {
         clientRequestId: c.clientRequestId,
         executionId,

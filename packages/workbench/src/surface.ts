@@ -17,9 +17,16 @@ import {
   type Command,
   type Json,
   type Receipt,
-  type Snapshot,
+  type Snapshot, type FolioRequest,
 } from '@koma/protocol'
-export const client = hc<AppType>(location.origin)
+const params=new URLSearchParams(location.search)
+const sessionId=params.get('session')
+export const workKey=params.get('work') ?? '0'
+export function apiClient(key:string,session?:string|null) {
+  const prefix=/^[1-9]\d*$/.test(key) ? '/works/'+key : ''
+  return hc<AppType>(location.origin+prefix,session ? {headers:{'x-stage-session':session}} : {})
+}
+export const client=apiClient(workKey,sessionId)
 export type Bootstrap = Awaited<
   ReturnType<Awaited<ReturnType<typeof client.api.bootstrap.$get>>['json']>
 >
@@ -27,7 +34,7 @@ export type History = Awaited<ReturnType<Awaited<ReturnType<typeof client.api.hi
 const backgroundFailure = identity.extend({type:z.literal('error'),clientRequestId:z.string().startsWith('background/'),error:failure})
 type RetryOutcome = { receipt?: Receipt; error?: z.infer<typeof failure> }
 const unavailable = {code:'UNAVAILABLE',retryable:true} as const
-export function surface(frame: () => HTMLIFrameElement | null, toggle: () => void, configure: () => Promise<boolean>) {
+export function surface(frame: () => HTMLIFrameElement | null, toggle: () => void, configure: () => Promise<boolean>, launcher:()=>void) {
   const config = shallowRef<Bootstrap>(),
     current = shallowRef<Snapshot>(),
     rows = shallowRef<History>([])
@@ -145,6 +152,20 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       void history(s)
     } else if (completed)
       port?.postMessage({ ...identity.parse(s), type: 'receipt', receipt: completed })
+  }
+  async function folio(request:FolioRequest) {
+    const channel=port
+    try {
+      const response=await client.api.folio.$post({json:request})
+      if (!response.ok) throw Error()
+      const data=await response.json()
+      if (!current.value || channel!==port) return
+      if (data.snapshot) apply(data.snapshot)
+      channel?.postMessage({...identity.parse(current.value),type:'ui.folio.result',requestId:request.requestId,folio:data.folio})
+    } catch {
+      channel?.postMessage({...identity.parse(request),type:'ui.folio.result',requestId:request.requestId,
+        error:'无法同步当前进度，请重新打开留影簿核对。'})
+    }
   }
   async function send(c: Command, fromGame = false) {
     const departure = current.value
@@ -274,9 +295,15 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
     try {
       const latest = mounting.then(async () => {
         if (token !== handshake) return
-        return snapshot.parse(
-          await (await client.api.mount.$post({ json: { mountId: h.data.mountId } })).json(),
-        )
+        const target=params.get('target')
+        const result=await client.api.mount.$post({json:{mountId:h.data.mountId,
+          resume:params.has('resume'),target:target ? JSON.parse(target) : undefined}})
+        if (!result.ok) throw Error()
+        if (target) {
+          params.delete('target')
+          window.history.replaceState(null,'','/?'+params.toString())
+        }
+        return snapshot.extend({entryIntent:z.enum(['resume','title']).optional()}).parse(await result.json())
       })
       mounting = latest.then(
         () => {},
@@ -299,6 +326,8 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
           return
         }
         if (!ready.value) return
+        if (m.data.type==='ui.folio') return void folio(m.data)
+        if (m.data.type==='ui.launcher') return launcher()
         if (m.data.type === 'ui.inspector.toggle') {
           if (cfg.capabilities.inspector) toggle()
           return
@@ -325,7 +354,9 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         [channel.port2],
       )
       timer = setTimeout(() => fail('观察舱连接超时，请重新打开。'), 12000)
-      events = new EventSource(client.api.events.$url())
+      const eventUrl=client.api.events.$url()
+      if (sessionId) eventUrl.searchParams.set('session',sessionId)
+      events=new EventSource(eventUrl)
       const refreshModels = () => {
         if (token === handshake && cfg.modelSettings) void models.refresh().catch(() => {})
       }
@@ -363,7 +394,9 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   async function start() {
     window.addEventListener('message', onHello)
     try {
-      config.value = await (await client.api.bootstrap.$get()).json()
+      const response=await client.api.bootstrap.$get()
+      if (!response.ok) throw Error()
+      config.value=await response.json()
       if (config.value?.modelSettings) models.accept(config.value.modelSettings)
       timer = setTimeout(() => fail('观察舱未响应，请重新打开。'), 15000)
     } catch {

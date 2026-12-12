@@ -202,7 +202,7 @@ try {
   assert.deepEqual(await deck.getByRole('tab').allTextContents(),['预设序列','世界书','GM 场记'])
   const list=deck.getByRole('tabpanel')
   const top=list.locator('[data-section] > .tree-guide > .prompt-entry')
-  const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondDining')
+  const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondScene')
   const source:WriterPage=floor.presentation.pages[0]
   const lore=source.entries!.filter(e=>e.marker==='world_lore_before'||e.marker==='world_lore_after').flatMap(e=>e.items ?? [])
   const before=source.entries!.find(e=>e.marker==='world_lore_before')!.items!
@@ -211,7 +211,7 @@ try {
     ...Array(13).fill('prompt'),'world','scene','note','history','current','prompt',
   ])
   const presetHead=list.locator('.preset-head')
-  assert.equal(await presetHead.locator('strong').innerText(),'餐厨续演')
+  assert.equal(await presetHead.locator('strong').innerText(),'场景续演')
   assert.equal(await presetHead.locator('.policy').innerText(),'分段')
   assert.equal(await presetHead.getByRole('button',{name:'查看最终报文'}).innerText(),'')
   assert.deepEqual(await list.locator('.section-toggle').allTextContents(),['前置系统与设定','对话历史与深度注入','历史后置收束'])
@@ -351,7 +351,7 @@ try {
   await deck.getByRole('button',{name:'上一轮装配'}).click()
   await deck.getByRole('tab',{name:'预设序列'}).click()
   assert.equal(await presetHead.locator('.policy').innerText(),'NoAss 单条')
-  assert.equal(await presetHead.locator('strong').innerText(),'餐厨开场')
+  assert.equal(await presetHead.locator('strong').innerText(),'场景开场')
   await deck.getByRole('tab',{name:'GM 场记'}).click()
   await deck.getByText('本轮未注入场记').waitFor()
   await page.keyboard.press('Escape')

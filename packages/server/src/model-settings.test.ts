@@ -224,7 +224,7 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
         entered()
         await blocked
       }
-      const selected = samples.gm[gmRound === 1 ? 'openDining' : 'respondDining']
+      const selected = samples.gm[gmRound === 1 ? 'openScene' : 'respondScene']
       message = {
         role: 'assistant',
         content: null,
@@ -276,8 +276,8 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
   await issue('whisper', { input: '在吗？' })
   s.save({ ...first, expectedRevision: 1, slots: { ...first.slots, fast: select('a', 'fast') } })
   await issue('whisper', { input: '还在吗？' })
-  await issue('enterDining')
-  const opening = issue('openDining')
+  await issue('enterScene', { room: 'dining' })
+  const opening = issue('openScene')
   await gmStarted
   try {
     s.save({ ...edit(b), expectedRevision: 2 })
@@ -285,7 +285,7 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
     release()
   }
   const receipt = (await opening).receipt
-  await issue('respondDining', { pick: { kind: 'custom', text: '杯子里有什么？' } })
+  await issue('respondScene', { pick: { kind: 'custom', text: '杯子里有什么？' } })
   expect(calls).toEqual(['a/writer', 'a/fast', 'a/gm', 'a/writer', 'a/fast', 'b/gm', 'b/writer'])
   const events = ledger.journal.events(receipt.executionId)
   expect(events[0].data).toMatchObject({ modelSettings: { mode: 'live', revision: 2 } })
@@ -298,7 +298,7 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
   echo = true
   const head = ledger.view('local').checkpointId
   await expect(
-    issue('respondDining', { pick: { kind: 'custom', text: '再看看。' } }),
+    issue('respondScene', { pick: { kind: 'custom', text: '再看看。' } }),
   ).rejects.toThrow()
   expect(ledger.view('local').checkpointId).toBe(head)
   for (const table of ['checkpoints', 'floors', 'executions', 'execution_events']) {

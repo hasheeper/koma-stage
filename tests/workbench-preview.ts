@@ -31,7 +31,7 @@ const models = mockModels(
     const payload = user?.content.find((part) => part.type === 'text')
     const event = JSON.parse(payload?.type === 'text' ? payload.text : '{}').event
     const mode =
-      event?.action === 'openDining'
+      event?.action === 'openScene'
         ? 'opening'
         : JSON.stringify(event?.payload).includes('回去休息')
           ? 'close'
@@ -88,10 +88,10 @@ async function issue(action: string, payload: Json) {
   })
 }
 await issue('whisper', { input: '观察窗的另一面，也亮着吗？' })
-await issue('enterDining', { itemId: item.id })
-await issue('openDining', {})
+await issue('enterScene', { room:'dining', itemId: item.id })
+await issue('openScene', {})
 try {
-  await issue('respondDining', { pick: { kind: 'custom', text: failingLine } })
+  await issue('respondScene', { pick: { kind: 'custom', text: failingLine } })
 } catch (error) {
   if (!(error instanceof Error) || !error.message.includes('模拟 Writer 超时')) throw error
 }

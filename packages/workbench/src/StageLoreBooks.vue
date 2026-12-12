@@ -21,7 +21,7 @@ function open(id:string,count:number) {return overrides.value.get(id) ?? (all.va
 </script>
 <template>
   <section class="lore-library" aria-label="当轮世界书">
-    <div class="lore-filter" role="group" aria-label="词条筛选">
+    <div class="lore-filter stage-segments" role="group" aria-label="词条筛选">
       <button :aria-pressed="!all" @click="filter(false)">本轮激活 <span>{{ active }}</span></button>
       <button :aria-pressed="all" @click="filter(true)">全部词条 <span>{{ total }}</span></button>
     </div>
@@ -39,12 +39,12 @@ function open(id:string,count:number) {return overrides.value.get(id) ?? (all.va
   </section>
 </template>
 <style scoped>
-.lore-filter {display:inline-flex;align-items:center;gap:2px;margin:2px 0 12px;padding:3px;background:#151515;border-radius:7px}
-.lore-filter button {display:flex;align-items:baseline;gap:6px;padding:4px 9px;border-radius:5px;color:#969696;font:400 12px/18px var(--sans)}
-.lore-filter [aria-pressed=true] {color:#e0e0e0;background:#303030}.lore-filter span {color:#aaa;font-variant-numeric:tabular-nums}
+.lore-filter {display:inline-flex;align-items:center;gap:2px;margin:2px 0 12px;padding:3px;border-radius:7px}
+.lore-filter button {display:flex;align-items:baseline;gap:6px;padding:4px 9px;border-radius:5px;font:400 12px/18px var(--sans)}
+.lore-filter span {color:var(--fg-3);font-variant-numeric:tabular-nums}
 .lore-book + .lore-book {margin-top:10px}
-.book-head {width:100%;display:flex;align-items:center;gap:7px;text-align:left;min-height:33px;padding:5px 7px;border-radius:6px;background:#242424}
-.book-head:hover:enabled {background:#292929}.book-head:disabled{opacity:1}
+.book-head {width:100%;display:flex;align-items:center;gap:7px;text-align:left;min-height:33px;padding:5px 7px;border-radius:6px;background:var(--raised)}
+.book-head:hover:enabled {background:var(--hover)}.book-head:disabled{opacity:1}
 .book-head .ico {--ico:15px;flex:none;color:#ababab}.book-head strong {min-width:0;font:500 13px/18px var(--sans);color:#dedede;overflow-wrap:anywhere}
 .scope {flex:none;padding:0 4px;border:1px solid #3a3a3a;border-radius:4px;color:#a7a7a7;font:400 10.5px/15px var(--sans)}
 .book-head small {flex:none;margin-left:auto;color:#909090;font:400 12px/16px var(--mono);font-variant-numeric:tabular-nums}

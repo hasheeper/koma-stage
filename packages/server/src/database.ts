@@ -119,6 +119,28 @@ export function database(path: string) {
     db.exec('ALTER TABLE branches ADD COLUMN openingNumber INTEGER NOT NULL DEFAULT 0')
   if (!branchColumns.some(column=>column.name==='branchNumber'))
     db.exec('ALTER TABLE branches ADD COLUMN branchNumber INTEGER NOT NULL DEFAULT 0')
+  transaction(db, () => {
+    const additions = {
+      sessions: ['name TEXT', 'lastPlayed INTEGER', 'archivedAt INTEGER'],
+      branches: ['sourceBranchId TEXT', 'sourceCheckpointId TEXT', 'updatedAt INTEGER', 'archivedAt INTEGER'],
+    }
+    for (const [table, definitions] of Object.entries(additions)) {
+      const columns = db.prepare('PRAGMA table_info('+table+')').all().map(row=>row.name)
+      for (const definition of definitions) {
+        if (!columns.includes(definition.split(' ')[0])) db.exec('ALTER TABLE '+table+' ADD COLUMN '+definition)
+      }
+    }
+    db.exec(`CREATE TABLE IF NOT EXISTS save_slots (
+      sessionId TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL,
+      branchId TEXT NOT NULL REFERENCES branches(id), checkpointId TEXT NOT NULL REFERENCES checkpoints(id),
+      savedAt INTEGER NOT NULL, version TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(sessionId,id));
+      CREATE INDEX IF NOT EXISTS branches_session ON branches(sessionId,archivedAt);
+      UPDATE branches SET updatedAt=(SELECT max(at) FROM execution_events v JOIN executions e
+        ON e.id=v.executionId WHERE e.branchId=branches.id AND v.kind='done') WHERE updatedAt IS NULL;
+      UPDATE sessions SET lastPlayed=(SELECT max(updatedAt) FROM branches b WHERE b.sessionId=sessions.id)
+        WHERE lastPlayed IS NULL;`)
+  })
   numberSavedBranches(db)
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS branch_position ON branches(sessionId,openingNumber,branchNumber)')
   return db

@@ -2,21 +2,29 @@
 import { computed, nextTick, ref } from 'vue'
 import PopoverMenu from './shared/ui/PopoverMenu.vue'
 import AppIcon from './AppIcon.vue'
-import { changeBinding, draftFrom, roles, roleLabel, type Role, type ModelCenter, type Slots } from './host-models'
-const props = defineProps<{ center: ModelCenter }>()
+import { changeBinding, draftFrom, modelShortName, roles, roleLabel, type Role, type ModelCenter, type Slots } from './host-models'
+const props = defineProps<{ center: ModelCenter; compact: boolean }>()
 const emit = defineEmits<{ manage: [] }>()
 const settings = computed(() => props.center.current.value!)
 const picking = ref<Role>(),
   busy = ref(false),
   error = ref('')
-const title = computed(() =>
-  settings.value.mode === 'mock'
-    ? 'Mock · GM / Writer'
-    : roles
-        .slice(0, 2)
-        .map((r) => roleLabel[r] + ' · ' + settings.value.slots[r]?.modelId)
-        .join(' / '),
-)
+const bindings = computed(() => {
+  const { gm, writer } = settings.value.slots
+  if (gm && gm.providerId === writer?.providerId && gm.modelId === writer.modelId)
+    return [{ label: 'GM / Writer', model: gm.modelId }]
+  return [
+    { label: 'GM', model: gm?.modelId || '未绑定' },
+    { label: 'Writer', model: writer?.modelId || '未绑定' },
+  ]
+})
+const names = computed(() => bindings.value.map(item => modelShortName(item.model)))
+const modeOnly = computed(() => props.compact || settings.value.mode === 'mock' ||
+  names.value[0] === names.value[1] || names.value.join('').length > 36)
+const modeLabel = computed(() => settings.value.mode === 'mock' ? 'Mock 模式' : 'Live 模式')
+const title = computed(() => settings.value.mode === 'mock'
+  ? modeLabel.value
+  : bindings.value.map(item => item.label + ' ' + item.model).join(' / '))
 type Close = (focus?: boolean) => void
 function opened() {
   picking.value = undefined
@@ -78,8 +86,15 @@ function manage(close: Close) {
         :aria-expanded="open"
         @click="toggle"
       >
-        <AppIcon name="i-model" /><span>{{ title }}</span
-        ><AppIcon class="chev" name="i-down" />
+        <AppIcon name="i-model" />
+        <span v-if="modeOnly" class="mode">{{ modeLabel }}</span>
+        <template v-else>
+          <span v-for="(item, index) in bindings" :key="item.label" class="binding">
+            <span class="role-label">{{ item.label }}</span>
+            <span class="model-id">{{ names[index] }}</span>
+          </span>
+        </template>
+        <AppIcon class="chev" name="i-chevron" />
       </button>
     </template>
     <template #default="{ close }">
@@ -99,11 +114,9 @@ function manage(close: Close) {
         </button>
         <hr />
         <button v-for="r in roles" :key="r" class="menu-item" role="menuitem" @click="pickRole(r)">
-          {{ roleLabel[r]
-          }}<span class="selection">{{
-            settings.slots[r]?.modelId || (r === 'fast' ? '跟随 Writer' : '未绑定')
-          }}</span
-          ><AppIcon name="i-chevron" />
+          {{ roleLabel[r] }}
+          <span class="selection">{{ settings.slots[r]?.modelId || (r === 'fast' ? '跟随 Writer' : '未绑定') }}</span>
+          <AppIcon name="i-chevron" />
         </button>
       </template>
       <template v-else>
@@ -119,6 +132,7 @@ function manage(close: Close) {
           @click="choose(close, 'fast', null)"
         >
           跟随 Writer
+          <AppIcon v-if="!settings.slots.fast" class="trailing" name="i-check"/>
         </button>
         <template v-for="p in settings.providers" :key="p.id"
           ><p class="menu-label">{{ p.name }}</p>
@@ -133,13 +147,15 @@ function manage(close: Close) {
             "
             @click="choose(close, picking, { providerId: p.id, modelId: m })"
           >
-            {{ m }}
+            <span class="choice-name">{{ m }}</span>
+            <AppIcon v-if="settings.slots[picking]?.providerId===p.id && settings.slots[picking]?.modelId===m"
+              class="trailing" name="i-check"/>
           </button>
         </template>
       </template>
       <p v-if="error" class="picker-error" role="alert">{{ error }}</p>
       <hr />
-      <button class="menu-item" role="menuitem" @click="manage(close)">管理模型</button>
+      <button class="menu-item" role="menuitem" @click="manage(close)"><AppIcon name="i-model"/>管理模型</button>
     </template>
   </PopoverMenu>
 </template>
@@ -147,37 +163,55 @@ function manage(close: Close) {
 .ask-model {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 27px;
+  gap: 7px;
+  height: 30px;
   min-width: 0;
   max-width: 100%;
-  padding: 0 6px;
+  padding: 0 7px;
   color: var(--fg-3);
-  border-radius: 5px;
+  border-radius: 7px;
+  white-space: nowrap;
 }
-.ask-model:hover {
+.ask-model:hover, .ask-model[aria-expanded=true] {
   background: var(--hover);
   color: var(--fg);
 }
-.ask-model span,
-.selection {
+.binding {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.binding + .binding { margin-left: 10px; }
+.role-label { font-size: 11px; color: var(--fg-3); }
+.mode, .model-id { color:var(--fg-2); }
+.model-id, .selection {font:400 12px/1.5 var(--sans)}
+.mode,
+.model-id {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.ask-model .ico {
-  width: 14px;
-  flex: none;
-}
 .ask-model .chev {
-  width: 11px;
-  transform: rotate(180deg);
+  --ico: 12px;
+  transform: rotate(-90deg);
+}
+.ask-model[aria-expanded=true] .chev { transform: rotate(90deg); }
+@media(prefers-reduced-motion:no-preference) {
+  .ask-model { transition: background-color var(--t1) var(--e), color var(--t1) var(--e); }
+  .ask-model .chev {transition: transform var(--t2) var(--e)}
 }
 .selection {
   margin-left: auto;
   color: var(--fg-3);
-  font-size: 11px;
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
+.choice-name, .menu-label {overflow-wrap:anywhere}
+.choice-name {font:400 12px/1.5 var(--mono)}
 .picker-error {
   max-width: 215px;
   padding: 4px 10px;
@@ -187,6 +221,7 @@ function manage(close: Close) {
 :deep(#stage-model-picker) {
   max-height: min(65vh, 480px);
   overflow-y: auto;
-  min-width: 215px;
+  width: min(324px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
 }
 </style>

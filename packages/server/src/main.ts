@@ -5,13 +5,15 @@ import { loadApp } from './app-package'
 import { database } from './database'
 import { ModelSettings } from './model-settings'
 import { Ledger } from './ledger'
-import { serveStage } from './site'
+import { Journal } from './journal'
+import { sampleModels } from './mock-models'
+import { serveLibrary } from './site'
 
 const { values } = parseArgs({
   options: {
-    app: { type: 'string' },
-    surface: { type: 'string' },
-    'surface-url': { type: 'string' },
+    app: { type: 'string', multiple:true },
+    surface: { type: 'string', multiple:true },
+    'surface-url': { type: 'string', multiple:true },
     port: { type: 'string', default: '4310' },
     'surface-port': { type: 'string', default: '4311' },
     data: { type: 'string', default: '.stage' },
@@ -21,21 +23,30 @@ const { values } = parseArgs({
     demo: { type:'boolean' },
   },
 })
-if (!values.app) throw new Error('请用 --app 指定作品包目录，开发资源可用 --surface 指定')
-const root = resolve(values.app),
-  surfaceRoot = resolve(values.surface ?? root)
-const { extension, info, inspector:vocabulary, samples } = await loadApp(root,{loreRoot:values.lorebooks,dataDir:values.data})
-await mkdir(values.data!, { recursive: true })
-const config = values.models ?? process.env.KOMA_MODELS
-const settings = values.demo ? undefined : new ModelSettings(resolve(values.data!),samples,config)
-const ledger = new Ledger(database(resolve(values.data!, 'stage.sqlite')), extension, info.release, undefined, !!values.demo, settings)
-const port = Number(values.port),
-  surfacePort = Number(values['surface-port'])
-const {hostServer,surfaceServer} = await serveStage(ledger,info,{root,surfaceRoot,port,surfacePort,devUrl:values['surface-url'],inspector:!values.play,vocabulary,modelLabels:values.demo ? ['确定性演示'] : []})
+await mkdir(values.data!,{recursive:true})
+const db=database(resolve(values.data!,'stage.sqlite'))
+const journal=new Journal(db)
+const config=values.models ?? process.env.KOMA_MODELS
+const settings=values.demo ? undefined : new ModelSettings(resolve(values.data!),{gm:{},writer:{}},config)
+const port=Number(values.port)
+const works=(values.app ?? []).map((path,index)=>{
+  const root=resolve(path)
+  return {
+    root,port,surfaceRoot:resolve(values.surface?.[index] ?? root),
+    surfacePort:Number(values['surface-port'])+index,devUrl:values['surface-url']?.[index],
+    inspector:!values.play,modelLabels:values.demo ? ['确定性演示'] : [],
+    async load() {
+      const {extension,info,inspector:vocabulary,samples}=await loadApp(root,{loreRoot:values.lorebooks,dataDir:values.data})
+      const ledger=new Ledger(db,extension,info.release,values.demo ? undefined : sampleModels(samples),!!values.demo,settings,journal)
+      return {ledger,vocabulary}
+    },
+  }
+})
+const {hostServer,surfaceServers}=await serveLibrary(works,port,!values.play,db,settings)
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.on(signal, () => {
-    surfaceServer?.close()
+    for (const server of surfaceServers) server.close()
     hostServer.close()
-    ledger.db.close()
+    db.close()
     process.exit(0)
   })

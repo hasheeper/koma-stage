@@ -61,7 +61,7 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'})
   const errors:string[]=[]
   page.on('pageerror',e=>{errors.push(e.message); console.error(e.message)})
-  await page.goto(origin)
+  await page.goto(origin+'/?view=play')
   page.setDefaultTimeout(14500)
   const surface=page.frameLocator('iframe')
   await surface.locator('[data-title-action="enter"]').click()
@@ -69,10 +69,8 @@ try {
   await frame.waitForFunction(()=>Reflect.get(window,'Lutie')?.Rooms && document.querySelector('#stage')?.getAttribute('data-route')==='play' && !document.querySelector('#stage')?.hasAttribute('data-routing'))
   await surface.locator('#mapEntry').click()
   await surface.locator('#stage[data-mode="map"]').waitFor()
-  await surface.locator('[data-air="tide"]').click()
+  await surface.locator('button[data-air="tide"]').click()
   const read=()=>ledger.readCheckpoint(ledger.view('local').checkpointId) as {game:typeof initial}
-  const air=surface.locator('[data-air="tide"]')
-  await air.waitFor()
   await frame.waitForFunction(()=>document.querySelector('#stage')?.getAttribute('data-air')==='tide')
   await surface.locator('#consoleBack').click()
   await surface.locator('#webEntry').press('Enter')

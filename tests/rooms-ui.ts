@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {join, resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {writeFile} from 'node:fs/promises'
+import type {Browser} from 'playwright'
+import {loadApp} from '../packages/server/src/app-package'
+import {database} from '../packages/server/src/database'
+import {Ledger} from '../packages/server/src/ledger'
+import {mockModels,response} from '../packages/server/src/model-fixture.test-support'
+import {serveStage} from '../packages/server/src/site'
+
+const zones = {pool:0,wetdeck:0,office:1,support:2,living:3,dining:3,bedroom:3}
+type Room = keyof typeof zones
+const route:Room[] = ['dining','dining','dining','pool','bedroom','wetdeck','living','support','office']
+type Item = {id:string,room:Room,templateId:string,at:number[]}
+type State = {game:{run:{slice:number,vitals:{hyd:number},items:Item[],inspiration:number,
+  turn?:{target:Room,presentedItemId:string|null},snapshots:{room:Room}[]}}}
+
+export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<number>) {
+  const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
+  const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
+  const {extension,info,inspector}=await loadApp(root)
+  const shared=(file:string)=>import(pathToFileURL(join(root,'prototype/js/runtime/game/'+file+'.js')).href)
+  const {drawOutingItem}=await shared('outings')
+  const {ROOM_NAMES}=await shared('state')
+  const shell:Item=drawOutingItem('shoal','solo',{slice:4,heldItems:[{templateId:'sand-glass'}]})
+  const book:Item=drawOutingItem('street','carry',{slice:4,heldItems:[]})
+  const items=[shell,book]
+  const ask=(toolName:string,args:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(args)}])
+  const models=mockModels(async args=>{
+    const part=args.prompt.find(m=>m.role==='user')!.content[0]
+    assert.equal(part.type,'text')
+    const {event}=JSON.parse(part.text)
+    if(event.action==='finishSceneSeason') return ask('advance_season',{})
+    if(event.action==='commit_scene_settlement') return ask('commit_scene_settlement',{
+      title:'手心的光',episodes:[{id:'light',title:'手心的光',startTurn:1,endTurn:4,summary:'她伸出手。',deltas:[]}],
+    })
+    const mode=event.action==='openScene'?'opening':'continue'
+    return ask('run_writer',{mode,presetId:mode,decision:mode,
+      brief:mode==='opening'?{focus:'光',relatedStars:['光'],direction:'手心',tone:'轻声'}:null})
+  },async args=>{
+    const closing=JSON.stringify(args.prompt).includes('本轮指定 close')
+    const beat='<beat speaker="lutie" glass="true">看见了。</beat>'
+    return response([{type:'text',text:beat+(closing
+      ? '<snapshot>看见了。</snapshot><journal>她伸出手。</journal>'
+      : '<choices>[{"label":"看看掌心","hint":"看光"}]</choices>')}])
+  })
+  const db=database(':memory:')
+  const ledger=new Ledger(db,extension,info.release,models)
+  const seed=extension.initial() as State
+  ledger.mount('local','seed',{...seed,prologueSeen:true,game:{...seed.game,run:{...seed.game.run,items}}})
+  const port=await free()
+  const site=await serveStage(ledger,info,{root,surfaceRoot,port,surfacePort:await free(),inspector:true,vocabulary:inspector})
+  const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'})
+  page.setDefaultTimeout(20000)
+  const errors:string[]=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  const view=()=>ledger.view('local')
+  const read=()=> (ledger.readCheckpoint(view().checkpointId) as State).game.run
+  const f=page.frameLocator('iframe')
+  const choices=f.locator('#choices.is-open')
+  const title=async()=>{
+    await page.goto('http://127.0.0.1:'+port+'/?view=play')
+    await f.locator('[data-title-action="enter"]').click()
+    if(!read().turn && !read().snapshots.length) await f.getByRole('button',{name:'跳过，直接进舱'}).click()
+    await f.locator('#stage[data-route="play"]:not([data-routing])').waitFor()
+  }
+  const send=async(action:string,trigger:()=>Promise<void>)=>{
+    const request=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action===action)
+    await trigger()
+    const result=await request
+    assert.equal(result.status(),200,action+' '+await result.text())
+  }
+  const accept=()=>f.locator('#actionConfirm [data-answer="accept"]').click()
+  const report=[]
+  try {
+    await title()
+    for(const [index,room] of route.entries()) {
+      const {slice,vitals}=read()
+      console.log('room',slice,room,'hyd',vitals.hyd)
+      const item=room==='wetdeck'?shell:room==='bedroom'?book:undefined
+      const save=!!item || room==='office'
+      const zone=zones[room]
+      await f.locator('#mapEntry').click()
+      const map=f.locator('#stage[data-mode="map"] #map.has-model')
+      if(slice===8) {
+        assert.equal(vitals.hyd,0)
+        await map.locator('.callout[data-zone="3"][aria-disabled="true"]').waitFor()
+      }
+      await map.locator('.callout[data-zone="'+zone+'"]').click()
+      if(zone===0 || zone===3) await f.locator('[data-scene-room="'+room+'"]').click()
+      const camera=room==='pool'?'#stage[data-place="window"]':'#stage[data-place="shore"][data-room="'+room+'"]'
+      const name=ROOM_NAMES[room]
+      await f.locator('.cslot-room-title').filter({hasText:name}).waitFor()
+      if(item) {
+        const token=map.locator('[data-item="'+item.id+'"]')
+        const at=()=>token.evaluate(el=>[el.style.left,el.style.top])
+        const home=await at()
+        const tray=f.locator('[data-relic-id="'+item.id+'"]')
+        await tray.click()
+        const carried=await at()
+        assert.notDeepEqual(carried,home)
+        await token.click()
+        assert.deepEqual(await at(),home)
+        await token.click()
+        assert.deepEqual(await at(),carried)
+        await page.screenshot({path:join(out,room+'-map.png')})
+      }
+      const entry=view().checkpointId
+      await f.locator('[data-map-action="enter-room"]').click()
+      await send('openScene',accept)
+      await choices.waitFor()
+      await f.locator(camera).waitFor()
+      assert.equal(read().turn?.target,room)
+      assert.equal(read().turn?.presentedItemId,item?.id ?? null)
+      const opening=ledger.history('local').find(row=>row.checkpointId===view().checkpointId)!
+      assert.equal(opening.presentation.display.zone?.title,name)
+      assert.equal(opening.presentation.display.zone?.zoneTurn,1)
+      assert.equal(await f.locator('#hull').isVisible(),room==='pool')
+      assert.equal(await f.locator('.lutie').isVisible(),true)
+      if(save) {
+        const slot='slot-'+(index-3)
+        const current=view()
+        const scope={...current,type:'ui.folio' as const,slot,expectedCheckpointId:current.checkpointId}
+        const saved=ledger.folio({...scope,requestId:randomUUID(),operation:'save',version:null})
+        const version=saved.folio.slots.find(s=>s.id===slot)!.version
+        await send('respondScene',()=>choices.locator('.choice:visible').first().click())
+        const restored=ledger.folio({...scope,...view(),requestId:randomUUID(),operation:'load',version,expectedCheckpointId:view().checkpointId})
+        assert.equal(restored.snapshot?.checkpointId,current.checkpointId)
+        await title()
+        await choices.waitFor()
+        await f.locator(camera).waitFor()
+        assert.equal(read().turn?.presentedItemId,item?.id ?? null)
+        await page.screenshot({path:join(out,room+'-restore.png')})
+      }
+      await send('respondScene',()=>choices.locator('.choice:visible').first().click())
+      await choices.waitFor()
+      const input=f.getByRole('textbox',{name:'自由回应'})
+      await input.fill('再看一眼')
+      await send('respondScene',()=>input.press('Enter'))
+      await choices.waitFor()
+      await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
+      await send('completeScene',()=>f.locator('#dialog.is-ready').press('ArrowRight'))
+      await f.locator('#ledgerEnter').waitFor()
+      assert.equal(read().snapshots.at(-1)?.room,room)
+      assert.equal(read().snapshots.length,index+1)
+      assert.deepEqual(read().items,items)
+      await send('openSceneWeb',()=>f.locator('#ledgerEnter').click())
+      await f.locator('#stage[data-mode="web"]').waitFor()
+      await send('finishSceneSeason',async()=>{
+        const confirm=read().inspiration>0
+        await f.locator('.web__finish').click()
+        if(confirm) await accept()
+      })
+      await f.locator('#seasonSequence').waitFor()
+      await f.locator('#seasonSequence').waitFor({state:'hidden'})
+      assert.equal(read().slice,slice+1)
+      assert.equal(view().activeZone,null)
+      await f.locator('#stage[data-mode="observe"][data-place="window"]').waitFor()
+      report.push({slice,room,entry,hyd:vitals.hyd,after:read().vitals.hyd,item:item?.templateId,save})
+      if(save) {
+        await f.locator('#archiveEntry').click()
+        await f.locator('[data-arch-tab="snapshots"]').click()
+        await f.locator('[data-snap-idx="0"]').click()
+        await f.locator('.memory-replay-trigger').click()
+        await f.locator(camera+'[data-memory-replay]').waitFor()
+        await f.locator('#memoryReplayWhere').filter({hasText:name}).waitFor()
+        await page.screenshot({path:join(out,room+'-replay.png')})
+        await f.locator('#memoryReplayExit').click()
+        await f.locator('#stage[data-mode="archive"]').waitFor()
+        await page.keyboard.press('Escape')
+      }
+    }
+    assert.deepEqual(errors,[])
+    await writeFile(join(out,'rooms.json'),JSON.stringify(report,null,2))
+  } catch(error) {
+    console.error('rooms',errors,read().slice,read().turn?.target)
+    await page.screenshot({path:join(out,'rooms-failure.png'),timeout:4000}).catch(()=>{})
+    throw error
+  } finally {
+    await page.close()
+    site.hostServer.close()
+    site.surfaceServer?.close()
+    db.close()
+  }
+}

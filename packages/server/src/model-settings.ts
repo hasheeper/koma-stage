@@ -53,7 +53,7 @@ function migrate(path: string): Stored {
       (x) => x.protocol === b.provider && x.baseUrl === baseUrl && x.apiKey === apiKey,
     )
     if (!p) {
-      p = { id: randomUUID(), name: b.provider, protocol: b.provider, baseUrl, apiKey, models: [] }
+      p = { id: randomUUID(), name: '导入连接 '+(value.providers.length+1), protocol: b.provider, baseUrl, apiKey, models: [] }
       value.providers.push(p)
     }
     if (!p.models.includes(b.model)) p.models.push(b.model)

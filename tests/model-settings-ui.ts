@@ -66,7 +66,7 @@ const { hostServer, surfaceServer } = await serveStage(ledger, info, {
 try {
   const browser = await chromium.launch({
     channel: process.env.STAGE_BROWSER_CHANNEL || undefined,
-    headless: false,
+    headless: process.env.STAGE_HEADLESS==='1',
   })
   try {
     const page = await browser.newPage({
@@ -127,16 +127,17 @@ try {
     const candidates = page.locator('[aria-label="候选模型"]')
     for (const name of ['gm', 'writer', 'flash'])
       await candidates.getByRole('button', { name, exact: true }).click()
+    await button('角色绑定').click()
     for (const [role, model] of [
       ['GM', 'gm'],
       ['Writer', 'writer'],
       ['Fast', 'flash'],
     ]) {
-      await page
-        .getByRole('combobox', { name: role, exact: true })
-        .selectOption({ label: '本机测试 / ' + model })
+      await button(role).click()
+      await page.getByRole('menuitemradio',{name:'本机测试 / '+model,exact:true}).click()
     }
     await button('Live').click()
+    await page.locator('.edit-connection').first().click()
     await page.getByRole('radio', { name: 'writer', exact: true }).check()
     await button('测试连接').click()
     await page.getByRole('status').filter({ hasText: '连接成功' }).waitFor()
@@ -145,6 +146,7 @@ try {
     assert.equal(settings.read().providers[0].keySuffix, '4567')
     assert.ok(!JSON.stringify(settings.read()).includes(key))
     await openSettings()
+    await page.locator('.edit-connection').first().click()
     assert.equal(await page.getByLabel('API Key').inputValue(), '')
     await page.getByLabel('名称', { exact: true }).fill('本机重命名')
     await save()
@@ -171,8 +173,8 @@ try {
       })
     }
     await issue('whisper', { input: '有水吗？' })
-    await issue('enterDining')
-    await issue('openDining')
+    await issue('enterScene',{room:'dining'})
+    await issue('openScene')
     await page.getByText('杯子里的亮点，也跟着过来了。', { exact: true }).first().waitFor()
     assert.deepEqual(requests, [
       'GET /missing/models',
@@ -180,6 +182,7 @@ try {
       'POST /v1/chat/completions',
     ])
     await openSettings()
+    await page.locator('.edit-connection').first().click()
     await button('移除供应商').click()
     await save()
     assert.equal(settings.read().providers.length, 0)

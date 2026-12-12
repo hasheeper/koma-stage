@@ -18,7 +18,9 @@ const failed=computed(()=>settlement.value?.status==='failed' || settlement.valu
         <div v-if="zone.closing && !report?.recap" class="edge-status" role="status">
           <StageRecoveryActions v-if="failed && settlement" :turn="settlement" :busy="busy" :can-configure="canConfigure"
             @retry="id=>emit('retry',id)" @models="emit('models')" @debug="id=>emit('debug',id)"/>
-          <template v-else>{{ settlement?.status==='done' ? '等待离场确认' : '正在核对本场结算…' }}</template>
+          <span v-else :class="{'stage-working':settlement?.status==='running'}">
+            {{ settlement?.status==='done' ? '等待离场确认' : '正在核对本场结算' }}
+          </span>
         </div>
       </template>
       <template #audit>

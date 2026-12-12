@@ -2,48 +2,33 @@ import {presentRecaps} from './recap-display'
 import {loreLibrary} from './lore-library'
 import { probe, discovery, settingsInput, SettingsError } from './settings-contract'
 import { inspectorStyle,type InspectorStyle } from './inspector'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { validator } from 'hono/validator'
 import { streamSSE } from 'hono/streaming'
-import { command, identity, z, type Manifest, type Snapshot, type Receipt, type Identity } from '@koma/protocol'
-import { Ledger, Rejected } from './ledger'
-const mountBody = z.object({ mountId: z.uuid() })
+import { folioRequest, command, identity, z, type Manifest, type Snapshot, type Receipt, type Identity } from '@koma/protocol'
+import { Ledger, Rejected, saveTarget } from './ledger'
+const mountBody = z.object({ mountId: z.uuid(),target:saveTarget.optional(),resume:z.boolean().optional() })
+const named=z.object({name:z.string().trim().min(1).max(64)})
+const slotChange=folioRequest.pick({slot:true,version:true,note:true,expectedCheckpointId:true})
+  .extend({operation:z.enum(['save','note','delete'])})
 const lookupBody = identity.extend({ sourceBranchId: z.string(), clientRequestId: z.string() })
 const replayBody = identity.extend({expectedCheckpointId:z.string(),clientRequestId:z.uuid(),operation:z.enum(['retry','reroll'])})
-export function api<S>(
-  ledger: Ledger<S>,
-  info: Manifest,
-  surface: string,
-  sessionId: string,
-  inspector = true,
-  vocabulary: InspectorStyle=inspectorStyle.parse({}),
-  modelLabels:readonly string[]=[],
-  loadRecapRules?:()=>Promise<unknown>,
-) {
-  const subscribers = new Set<(s: Snapshot, receipt?: Receipt) => void>()
-  const publish = (s: Snapshot, r?: Receipt) => {
-    for (const fn of subscribers) fn(s, r)
-  }
+export function settingsApi(center?:import('./model-settings').ModelSettings) {
   function settings() {
-    if (!inspector || !ledger.settings) throw new SettingsError('此服务没有启用宿主模型编辑',404)
-    return ledger.settings
+    if (!center) throw new SettingsError('此服务没有启用宿主模型编辑',404)
+    return center
   }
-  const app = new Hono()
-  app.use('/api/settings/*', async (c,next) => {
+  const routes=new Hono()
+  routes.use('/api/settings/*',async (c,next)=>{
     c.header('Cache-Control','no-store')
     await next()
   })
-  app.onError((err, c) => {
+  routes.onError((err,c)=>{
     if(err instanceof SettingsError) return c.json({message:err.message},err.status)
-    if(c.req.path.startsWith('/api/settings/')) return c.json({message:err instanceof z.ZodError ? '请核对供应商名称、基础地址和模型绑定' : '宿主未能完成设置操作'},err instanceof z.ZodError ? 400 : 500)
-    const code =
-      err instanceof Rejected ? err.code : err instanceof z.ZodError ? 'INVALID_ACTION' : 'UNAVAILABLE'
-    return c.json(
-      { code, ...(err instanceof Rejected && err.executionId && {executionId:err.executionId}), retryable: ['HEAD_STALE', 'UNAVAILABLE'].includes(code) },
-      code === 'UNAVAILABLE' ? 500 : 409,
-    )
+    const invalid=err instanceof z.ZodError
+    return c.json({message:invalid ? '请核对供应商名称、基础地址和模型绑定' : '宿主未能完成设置操作'},invalid ? 400 : 500)
   })
-  return app
+  return routes
     .get('/api/settings/models',c=>c.json(settings().read()))
     .put('/api/settings/models',validator('json',v=>settingsInput.parse(v)),c=>c.json(settings().save(c.req.valid('json'))))
     .post('/api/settings/models/test',validator('json',v=>probe.parse(v)),async c=>{
@@ -52,6 +37,70 @@ export function api<S>(
     })
     .post('/api/settings/models/discover',validator('json',v=>discovery.parse(v)),async c=>
       c.json(await settings().discover(settings().source(c.req.valid('json')))))
+}
+export function api<S>(
+  ledger: Ledger<S>,
+  info: Manifest,
+  surface: string,
+  defaultSessionId: string,
+  inspector = true,
+  vocabulary: InspectorStyle=inspectorStyle.parse({}),
+  modelLabels:readonly string[]=[],
+  loadRecapRules?:()=>Promise<unknown>,
+) {
+  const session=(c:Context)=>c.req.header('x-stage-session') ?? c.req.query('session') ?? defaultSessionId
+  const subscribers = new Set<(s: Snapshot, receipt?: Receipt) => void>()
+  const publish = (s: Snapshot, r?: Receipt) => {
+    for (const fn of subscribers) fn(s, r)
+  }
+  const app = new Hono()
+  app.onError((err,c)=>{
+    const code =
+      err instanceof Rejected ? err.code : err instanceof z.ZodError ? 'INVALID_ACTION' : 'UNAVAILABLE'
+    return c.json(
+      { code, ...(err instanceof Rejected && err.executionId && {executionId:err.executionId}), retryable: ['HEAD_STALE', 'UNAVAILABLE'].includes(code) },
+      code === 'UNAVAILABLE' ? 500 : 409,
+    )
+  })
+  return app
+    .route('/',settingsApi(inspector ? ledger.settings : undefined))
+    .get('/api/sessions',c=>c.json({sessions:ledger.directory(),slots:ledger.extension.saveSlots ?? []}))
+    .post('/api/sessions',validator('json',v=>named.extend({clientRequestId:z.uuid()}).parse(v)),c=>{
+      const {clientRequestId,name}=c.req.valid('json')
+      return c.json(ledger.createSession(clientRequestId,name))
+    })
+    .patch('/api/sessions/:sid',validator('json',v=>named.parse(v)),c=>{
+      ledger.editDirectory(c.req.param('sid'),undefined,c.req.valid('json').name)
+      return c.json({ok:true})
+    })
+    .delete('/api/sessions/:sid',c=>{
+      ledger.editDirectory(c.req.param('sid'),undefined)
+      return c.json({ok:true})
+    })
+    .patch('/api/sessions/:sid/branches/:bid',validator('json',v=>named.parse(v)),c=>{
+      ledger.editDirectory(c.req.param('sid'),c.req.param('bid'),c.req.valid('json').name)
+      return c.json({ok:true})
+    })
+    .delete('/api/sessions/:sid/branches/:bid',c=>{
+      ledger.editDirectory(c.req.param('sid'),c.req.param('bid'))
+      return c.json({ok:true})
+    })
+    .get('/api/sessions/:sid/branches/:bid/checkpoints',c=>c.json(ledger.branchPoints(c.req.param('sid'),c.req.param('bid'))))
+    .get('/api/sessions/:sid/slots',c=>c.json(ledger.readFolio(c.req.param('sid'))))
+    .post('/api/sessions/:sid/slots',validator('json',v=>slotChange.parse(v)),c=>
+      c.json(ledger.updateSlot(c.req.param('sid'),c.req.valid('json'))))
+    .post('/api/folio',validator('json',v=>folioRequest.parse(v)),c=>{
+      const input=c.req.valid('json')
+      if(input.sessionId!==session(c)) throw new Rejected('MOUNT_STALE')
+      const result=ledger.folio(input)
+      if (result.snapshot) publish(result.snapshot)
+      return c.json(result)
+    })
+    .post('/api/unmount',validator('json',v=>identity.extend({confirmed:z.boolean()}).parse(v)),c=>{
+      const scope=c.req.valid('json')
+      if(scope.sessionId!==session(c)) throw new Rejected('MOUNT_STALE')
+      return c.json({left:ledger.unmount(scope,scope.confirmed)})
+    })
     .get('/api/bootstrap', (c) =>
       c.json({
         appId: info.appId,
@@ -60,18 +109,18 @@ export function api<S>(
         modelsEnabled: !!ledger.models || !!ledger.settings,
         modelSettings: inspector && ledger.settings ? ledger.settings.read() : null,
         surface,
-        sessionId,
-        capabilities: { manualSaves: false, aiSettings: false, inspector },
+        sessionId:session(c),
+        capabilities: { manualSaves: !!ledger.extension.saveSlots?.length, aiSettings: false, inspector },
       }),
     )
     .post('/api/executions/:id/stop',validator('json',raw=>identity.parse(raw)),c=>{
       const scope=c.req.valid('json')
-      if(!inspector || scope.sessionId!==sessionId) throw new Rejected('INVALID_ACTION')
+      if(!inspector || scope.sessionId!==session(c)) throw new Rejected('INVALID_ACTION')
       return c.json({stopped:ledger.cancel(scope,c.req.param('id'))})
     })
     .post('/api/executions/:id/replay',validator('json',raw=>replayBody.parse(raw)),async c=>{
       const request=c.req.valid('json')
-      if(!inspector || request.sessionId!==sessionId) throw new Rejected('INVALID_ACTION')
+      if(!inspector || request.sessionId!==session(c)) throw new Rejected('INVALID_ACTION')
       return c.json(await ledger.replayExecution(request,c.req.param('id'),request.operation))
     })
     .get('/api/lore/:revision/:bookId/:entryId',c=>{
@@ -81,16 +130,19 @@ export function api<S>(
       if(content===undefined) return c.json({message:'此版本的公开设定未载入'},404)
       return c.json({content},200)
     })
-    .get('/api/view', (c) => c.json(ledger.view(sessionId)))
-    .get('/api/executions', (c) => c.json(inspector ? ledger.executions(sessionId,c.req.query('branchId') ?? ledger.view(sessionId).branchId) : []))
-    .get('/api/history', async (c) => c.json(inspector ? await presentRecaps(ledger.history(sessionId),loadRecapRules,c.req.raw.signal) : []))
+    .get('/api/view', (c) => c.json(ledger.view(session(c))))
+    .get('/api/executions', (c) => c.json(inspector ? ledger.executions(session(c),c.req.query('branchId') ?? ledger.view(session(c)).branchId) : []))
+    .get('/api/history', async (c) => c.json(inspector ? await presentRecaps(ledger.history(session(c)),loadRecapRules,c.req.raw.signal) : []))
     .post(
       '/api/mount',
       validator('json', (raw) => mountBody.parse(raw)),
       (c) => {
-        const s = ledger.mount(sessionId, c.req.valid('json').mountId)
+        const id=session(c), {mountId,target,resume}=c.req.valid('json')
+        if (id!==defaultSessionId && !ledger.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id))
+          throw new Rejected('INVALID_ACTION')
+        const s=ledger.mount(id,mountId,undefined,target)
         publish(s)
-        return c.json(s)
+        return c.json({...s,entryIntent:resume && s.checkpoints.length>1 ? 'resume' as const : 'title' as const})
       },
     )
     .post(
@@ -99,7 +151,7 @@ export function api<S>(
       async (c) => {
         const cmd = c.req.valid('json')
         if (ledger.extension.internalActions?.includes(cmd.action)) throw new Rejected('INVALID_ACTION')
-        if (cmd.sessionId !== sessionId) throw new Rejected('MOUNT_STALE')
+        if (cmd.sessionId !== session(c)) throw new Rejected('MOUNT_STALE')
         const result = await (cmd.action==='returnBeforeEntry' ? ledger.returnBeforeEntry(cmd) : ledger.execute(cmd))
         return c.json(result)
       },
@@ -109,17 +161,19 @@ export function api<S>(
       validator('json', (raw) => lookupBody.parse(raw)),
       (c) => {
         const r = c.req.valid('json')
-        if (r.sessionId !== sessionId) throw new Rejected('MOUNT_STALE')
+        if (r.sessionId !== session(c)) throw new Rejected('MOUNT_STALE')
         return c.json({ receipt: ledger.lookup(r, r.sourceBranchId, r.clientRequestId) })
       },
     )
     .get('/api/events', (c) =>
       streamSSE(c, async (stream) => {
+        const sessionId=session(c)
         let finish!: () => void
         const ended = new Promise<void>((resolve) => {
           finish = resolve
         })
         const send = (s: Snapshot, receipt?: Receipt) => {
+          if (s.sessionId!==sessionId) return
           void stream
             .writeSSE({
               id: String(s.revision),

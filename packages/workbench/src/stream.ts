@@ -49,6 +49,14 @@ export type Turn = {
   zone?: ZoneRef
   pages: WriterPage[]
 }
+function executionStage(role: unknown, tool?: ToolRow) {
+  if (role === 'repair') return '正在修复格式'
+  if (role === 'writer' || tool?.name === 'run_writer') return '正在生成回复'
+  if (tool) return '正在' + tool.verb
+  if (role === 'gm') return '正在思考'
+  return '正在处理'
+}
+
 export function makeTurns(
   history: History,
   records: Map<string, ExecutionEvent[]>,
@@ -125,7 +133,7 @@ export function makeTurns(
     const modelEvent = events.findLast(
       (e) => e.kind === 'model_start' || e.kind === 'model_response' || e.kind === 'model_error',
     )
-    const repairing = modelEvent?.kind === 'model_start' && object(modelEvent.data).role === 'repair'
+    const runningRole = modelEvent?.kind === 'model_start' ? object(modelEvent.data).role : undefined
     const err = object(object(last?.data).error)
     const message = errorText(err.message)
     const providerStatus = object(modelEvent?.data).status
@@ -166,13 +174,7 @@ export function makeTurns(
       featured: f?.presentation.display.featured ?? !!spec?.featured,
       compact,
       summary: p?.display.summary ?? (f && spec?.summary ? [] : undefined),
-      stage: repairing
-        ? '正在修复格式…'
-        : active
-          ? '正在' + active.verb + '…'
-          : policy.lane === 'direct_writer'
-            ? '正在生成回复…'
-            : '正在处理…',
+      stage: executionStage(runningRole, active),
     })
   }
   turns.sort((a, b) => a.time - b.time)

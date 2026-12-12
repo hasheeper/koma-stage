@@ -13,7 +13,7 @@ it('rereads display regex without changing chapter anchors or the GM payload', a
   const dir = await mkdtemp(join(tmpdir(),'stage-scene-display-'))
   const file = join(dir,'view.json')
   try {
-    const close = await issue('respondDining',{pick:{kind:'close'}})
+    const close = await issue('respondScene',{pick:{kind:'close'}})
     await issue('completeScene',{decisionId:close.receipt.clientRequestId})
     await expect.poll(() => ledger.history('local').some(f => f.presentation.recap)).toBe(true)
     const original = ledger.history('local')

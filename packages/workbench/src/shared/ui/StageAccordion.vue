@@ -32,17 +32,17 @@ const panelId = useId()
 </template>
 
 <style scoped>
-.ui-accordion {min-width:0;overflow:hidden;border:1px solid transparent;border-radius:6px;background:#222;}
+.ui-accordion {min-width:0;overflow:hidden;border:1px solid transparent;border-radius:6px;background:var(--raised)}
 .ui-accordion.is-open {border-color:#333}
 .ui-accordion-trigger {display:flex;align-items:center;gap:7px;width:100%;min-height:34px;padding:4px 10px;color:#e0e0e0;text-align:left;transition:background-color 140ms}
-.ui-accordion-trigger:hover {background:#262626}
-.ui-accordion:has(> .ui-accordion-trigger:focus-visible) {border-color:#aaa}
-.ui-accordion-trigger:focus-visible {outline:0;background:#292929}
+.ui-accordion-trigger:hover {background:var(--hover)}
+.ui-accordion:has(> .ui-accordion-trigger:focus-visible) {border-color:var(--stage-marker)}
+.ui-accordion-trigger:focus-visible {outline:0;background:var(--selected)}
 .state-dot {width:5px;height:5px;border-radius:50%;background:#9eaa9b;flex:none}
 .state-dot[data-state=disabled] {background:#5f5f5f}
-.state-dot[data-state=new] {background:#b99772}
+.state-dot[data-state=new] {background:var(--stage-marker)}
 .accordion-chevron {--ico:12px;color:#969696;transition:transform 140ms ease}
-.ui-accordion.is-open > .ui-accordion-trigger .accordion-chevron {transform:rotate(90deg)}
+.ui-accordion.is-open > .ui-accordion-trigger .accordion-chevron {transform:rotate(90deg);color:var(--stage-marker)}
 .row-icon {--ico:14px;color:#a8aea9}
 .row-subtitle {margin-left:7px;color:#979797;font:400 11.5px/17px var(--sans)}
 .is-open > .ui-accordion-trigger .accordion-title {white-space:normal;overflow-wrap:anywhere}

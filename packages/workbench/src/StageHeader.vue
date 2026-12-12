@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Snapshot } from '@koma/protocol'
-import AskMark from './AskMark.vue'
+import StageBrand from './StageBrand.vue'
 import AppIcon from './AppIcon.vue'
 import PopoverMenu from './shared/ui/PopoverMenu.vue'
 const props = defineProps<{
@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  launcher: []
   switch: [id: string]
   reset: []
   fork: [id: string]
@@ -36,7 +37,7 @@ function choose(close: CloseMenu, action: () => void) {
 </script>
 <template>
   <header class="ask-head">
-    <slot name="location"><AskMark :thinking="busy" /><span class="brand">Koma <b>Stage</b></span></slot>
+    <slot name="location"><StageBrand :busy="busy" compact/></slot>
     <div class="ask-head-actions">
       <PopoverMenu id="stage-session" label="开局与分支" side="right" compact pointer-focus="menu">
         <template #trigger="{open,toggle}">
@@ -99,6 +100,9 @@ function choose(close: CloseMenu, action: () => void) {
               hiddenEar ? '显示' : '隐藏'
             }}边缘入口
           </button>
+          <button role="menuitem" class="menu-item" @click="choose(close,()=>emit('launcher'))">
+            <AppIcon name="i-back"/>返回启动器
+          </button>
         </template>
       </PopoverMenu>
       <button class="icon-action" aria-label="收起工作台" data-tip="收起工作台" @click="emit('close')">
@@ -114,20 +118,11 @@ function choose(close: CloseMenu, action: () => void) {
   align-items: center;
   gap: 7px;
   height: 48px;
-  padding: 0 10px 0 16px;
-  background: #202020;
+  padding: 0 12px 0 18px;
+  background: var(--topbar);
   border-bottom: 1px solid var(--line);
 }
-.ask-head-actions {margin-left:auto;display:flex;align-items:center;gap:4px}
+.ask-head-actions {margin-left:auto;display:flex;align-items:center;gap:4px;flex:none}
+.ask-head .icon-action:not(:hover, :focus-visible, [aria-expanded=true]) {color:var(--fg-3)}
 .deck-menu-item {white-space:nowrap}
-.brand {
-  font-size: 14px;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-  color: var(--fg);
-}
-.brand b {
-  font-weight: 500;
-  color: var(--fg-2);
-}
 </style>

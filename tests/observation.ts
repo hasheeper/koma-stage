@@ -175,14 +175,14 @@ async function scenario(browser: Browser, mode: 'regular' | 'sealed' | 'pure' | 
             .catch(() => false),
         Boolean,
       )
-    await page.goto(origin, { waitUntil: 'domcontentloaded' })
+    await page.goto(origin+'/?view=play', { waitUntil: 'domcontentloaded' })
     const f = (await until(
       () => page.frames().find((f) => f.url().startsWith(devUrl ?? surface)),
       Boolean,
     )) as Frame
     const enter = f.locator('[data-title-action="enter"]')
     await enter.waitFor()
-    assert.equal(await f.locator('[data-title-action="load"]').count(), 0)
+    assert.equal(await f.locator('[data-title-action="load"]').count(), 1)
     assert.equal(await f.locator('html').getAttribute('data-presence-preview'), null)
     const capsule = page.getByRole('button', { name: '打开观测工作台' })
     if (mode === 'vite') {
@@ -429,7 +429,7 @@ async function scenario(browser: Browser, mode: 'regular' | 'sealed' | 'pure' | 
     await f.getByRole('tab', { name: '音频 AUDIO' }).waitFor()
     await f.getByRole('tabpanel', { name: '音频' }).waitFor()
     assert.equal(await f.getByRole('tabpanel', { name: 'AI 接入', includeHidden: true }).count(), 0)
-    assert.equal(await f.locator('#folioEntry').isVisible(), false)
+    assert.equal(await f.locator('#folioEntry').getAttribute('hidden'), null)
     assert.equal(accesses.length, 0)
     assert.equal(model.length, 0)
     assert.equal(errors.length, 0)

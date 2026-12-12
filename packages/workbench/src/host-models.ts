@@ -5,11 +5,17 @@ export type { PublicSettings, SettingsInput, Connection, Slots } from '@koma/ser
 export const roles = ['gm', 'writer', 'fast'] as const
 export type Role = (typeof roles)[number]
 export const roleLabel = { gm: 'GM', writer: 'Writer', fast: 'Fast' }
+// Display only. Bindings, menus and audit payloads retain the exact model ID.
+export function modelShortName(id: string) {
+  const name = id.trim().replace(/\s+\[[^\]]+\]$/, '')
+  return name.slice(name.lastIndexOf('/') + 1) || id
+}
+
 export const protocolLabel = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google',
-  'openai-compatible': 'OpenAI-Compatible',
+  'openai-compatible': 'OpenAI 兼容格式',
+  openai: 'OpenAI API',
+  anthropic: 'Anthropic Messages',
+  google: 'Gemini GenerateContent',
 }
 export function usesOpenAI(protocol: Connection['protocol'] | undefined) {
   return protocol==='openai' || protocol==='openai-compatible'

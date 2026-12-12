@@ -13,7 +13,7 @@ export async function inside(root: string, path: string) {
     throw new Error('Path outside package')
   return actual
 }
-export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:string}={}) {
+export async function verifyApp(root:string) {
   const info = manifest.parse(JSON.parse(await readFile(await inside(root, 'manifest.json'), 'utf8')))
   const entry = await inside(root, info.entries.server.path)
   if (hash(await readFile(entry)) !== info.entries.server.sha256)
@@ -22,6 +22,10 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
     if (hash(await readFile(await inside(root, path))) !== digest)
       throw new Error('共享模块完整性校验失败 · ' + path)
   }
+  return {entry,info}
+}
+export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:string}={}) {
+  const {entry,info}=await verifyApp(root)
   const { extension, inspector, modelSamples } = await import(
     pathToFileURL(entry).href + '?release=' + info.entries.server.sha256
   )
