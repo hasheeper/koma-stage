@@ -25,6 +25,7 @@ const root = join(lutie, 'dist-koma/lutie.koma-app')
 const data = await mkdtemp(join(tmpdir(), 'stage-drawer-'))
 const key = 'browser-fixture-234567'
 const requests: string[] = []
+const gmProbes: string[] = []
 const upstream = createServer(async (req, res) => {
   requests.push(req.method + ' ' + req.url)
   res.setHeader('Content-Type', 'application/json')
@@ -35,12 +36,28 @@ const upstream = createServer(async (req, res) => {
   if (req.url === '/v1/models')
     res.end(JSON.stringify({ data: ['gm', 'writer', 'flash'].map((id) => ({ id })) }))
   else if (req.url === '/v1/chat/completions') {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const input = JSON.parse(body)
+    let message: Record<string, unknown> = { role: 'assistant', content: 'OK' }
+    if (input.model === 'gm') {
+      const args = '{"value":"ok"}'
+      if (input.tools?.[0]?.function.name === 'probe_connection') {
+        gmProbes.push('native')
+        message = { role: 'assistant', content: null, tool_calls: [
+          { id: 'probe', type: 'function', function: { name: 'probe_connection', arguments: args } },
+        ] }
+      } else if (input.stop?.[0] === '</tool_call>' && !input.tools && !input.tool_choice) {
+        gmProbes.push('text_compat')
+        message.content = '<tool_call name="probe_connection">' + args
+      }
+    }
     res.end(
       JSON.stringify({
         id: 'probe',
-        model: 'writer',
+        model: input.model,
         choices: [
-          { index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' },
+          { index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' },
         ],
       }),
     )
@@ -66,7 +83,7 @@ const { hostServer, surfaceServer } = await serveStage(ledger, info, {
 try {
   const browser = await chromium.launch({
     channel: process.env.STAGE_BROWSER_CHANNEL || undefined,
-    headless: process.env.STAGE_HEADLESS==='1',
+    headless: !process.env.STAGE_HEADED,
   })
   try {
     const page = await browser.newPage({
@@ -107,6 +124,10 @@ try {
       await button('保存设置').click()
       await button('模型快速切换').waitFor()
     }
+    const probeGM = async () => {
+      await button('测试 GM 工具调用').click()
+      await page.getByRole('status').filter({ hasText: 'GM 工具调用成功' }).waitFor()
+    }
     await page.goto(origin + '/?inspector=open')
     await button('工作台选项').waitFor()
     const before = ledger.view('local')
@@ -114,6 +135,8 @@ try {
     const loadedAt = await frame.evaluate(() => performance.timeOrigin)
     await openSettings()
     await button('添加供应商').click()
+    const transport = button('GM 工具传输')
+    assert.equal(await transport.getAttribute('aria-description'), '文本兼容')
     await page.getByLabel('名称', { exact: true }).fill('本机测试')
     await page.getByLabel('Base URL').fill(upstreamOrigin + '/missing')
     await page.getByLabel('API Key').fill(key)
@@ -137,20 +160,28 @@ try {
       await page.getByRole('menuitemradio',{name:'本机测试 / '+model,exact:true}).click()
     }
     await button('Live').click()
+    await probeGM()
     await page.locator('.edit-connection').first().click()
     await page.getByRole('radio', { name: 'writer', exact: true }).check()
     await button('测试连接').click()
     await page.getByRole('status').filter({ hasText: '连接成功' }).waitFor()
     await save()
     assert.equal(settings.read().mode, 'live')
+    assert.equal(settings.read().providers[0].toolTransport, 'text_compat')
     assert.equal(settings.read().providers[0].keySuffix, '4567')
     assert.ok(!JSON.stringify(settings.read()).includes(key))
     await openSettings()
     await page.locator('.edit-connection').first().click()
     assert.equal(await page.getByLabel('API Key').inputValue(), '')
     await page.getByLabel('名称', { exact: true }).fill('本机重命名')
+    await transport.click()
+    await page.getByRole('menuitemradio', { name: '原生调用' }).click()
+    await button('角色绑定').click()
+    await probeGM()
+    assert.deepEqual(gmProbes, ['text_compat', 'native'])
     await save()
     assert.equal(settings.read().providers[0].hasApiKey, true)
+    assert.equal(settings.read().providers[0].toolTransport, 'native')
     await button('模型快速切换').click()
     await page.getByRole('menuitem', { name: /^Fast/ }).click()
     await page.getByRole('menuitemradio', { name: '跟随 Writer' }).click()
@@ -175,14 +206,24 @@ try {
     await issue('whisper', { input: '有水吗？' })
     await issue('enterScene',{room:'dining'})
     await issue('openScene')
-    await page.getByText('杯子里的亮点，也跟着过来了。', { exact: true }).first().waitFor()
+    const scene = page.getByRole('region', { name: '场景子区' })
+    const enter = button('回到现场 · 餐厨')
+    await scene.or(enter).first().waitFor()
+    if (!await scene.isVisible()) await enter.click()
+    const opening = ledger.history('local').find(floor => floor.action === 'openScene')!
+    await scene.locator('.writer-page').waitFor()
+    assert.deepEqual(await scene.locator('.writer-page .line').allTextContents(),
+      opening.presentation.pages.flatMap(p => p.blocks.map(b => b.text)))
     assert.deepEqual(requests, [
       'GET /missing/models',
       'GET /v1/models',
       'POST /v1/chat/completions',
+      'POST /v1/chat/completions',
+      'POST /v1/chat/completions',
     ])
     await openSettings()
     await page.locator('.edit-connection').first().click()
+    assert.equal(await transport.getAttribute('aria-description'), '原生调用')
     await button('移除供应商').click()
     await save()
     assert.equal(settings.read().providers.length, 0)
@@ -190,7 +231,7 @@ try {
     assert.deepEqual(direct, [])
     assert.deepEqual(errors, [])
     console.log(
-      '抽屉验收通过 · 发现与手填 / 探测 / 留空保留密钥 / 快切与热更新 / 游戏挂载和 head 隔离 / Mock 低语及餐厨',
+      '抽屉验收通过 · 发现与手填 / GM 文本与原生探测 / 留空保留密钥 / 快切与热更新 / 游戏挂载和 head 隔离 / Mock 低语及餐厨',
     )
   } finally {
     await browser.close()

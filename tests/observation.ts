@@ -265,8 +265,8 @@ async function scenario(browser: Browser, mode: 'regular' | 'sealed' | 'pure' | 
         }),
       })
       assert(committed.ok)
-      await capsule.click()
       assert.equal((await committed.json()).receipt.floorId,null)
+      await capsule.click()
       await modal.waitFor()
       assert.equal(await modal.locator('.ask-turn').count(),0)
       assert.equal(await f.locator('#memoryReplayPage').innerText(), replayPage)

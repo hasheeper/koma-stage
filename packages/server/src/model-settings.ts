@@ -5,11 +5,13 @@ import { generateText, APICallError, tool } from 'ai'
 import { z } from '@koma/protocol'
 import { credentialFor, modelFor, modelRunner, readBindings, reasoningOptions, type Binding } from './models'
 import { sampleModels, type Samples } from './mock-models'
+import { runTextTools, TextToolError } from './text-tools'
 import {
   baseFor,
   callTuning,
   mode,
   slots,
+  toolTransport,
   providerInput,
   publicSettings,
   settingsInput,
@@ -24,13 +26,15 @@ import {
 const tuning = z.object({
   temperature: z.number().optional(),
   maxOutputTokens: z.int().positive().optional(),
+  contextWindow: z.int().positive().optional(),
   timeoutMs: z.int().positive().optional(),
   thinkingOff: z.boolean().optional(),
 })
 const stored = z.strictObject({
   revision: z.int().nonnegative(),
   mode,
-  providers: z.array(providerInput),
+  // Files written before transport selection used the native tool loop.
+  providers: z.array(providerInput.extend({ toolTransport: toolTransport.default('native') })),
   slots,
   legacy: z
     .record(z.string(), tuning.extend({ providerId: z.string(), modelId: z.string() }))
@@ -53,7 +57,8 @@ function migrate(path: string): Stored {
       (x) => x.protocol === b.provider && x.baseUrl === baseUrl && x.apiKey === apiKey,
     )
     if (!p) {
-      p = { id: randomUUID(), name: '导入连接 '+(value.providers.length+1), protocol: b.provider, baseUrl, apiKey, models: [] }
+      p = { id: randomUUID(), name: '导入连接 '+(value.providers.length+1), protocol: b.provider,
+        toolTransport: b.toolTransport ?? 'native', baseUrl, apiKey, models: [] }
       value.providers.push(p)
     }
     if (!p.models.includes(b.model)) p.models.push(b.model)
@@ -100,6 +105,7 @@ function bindingsFor(s: Stored) {
       ...callTuning.parse(selection),
       provider: p.protocol,
       providerId: p.id,
+      toolTransport: p.toolTransport,
       model: selection.modelId,
       baseURL: baseFor(p),
       apiKey: p.apiKey ?? '',
@@ -170,11 +176,15 @@ export class ModelSettings {
     const edit = settingsInput.parse(input)
     if (edit.expectedRevision !== this.state.revision)
       throw new SettingsError('设置已在其他窗口更新，请重新载入', 409)
-    const providers = edit.providers.map((p) => ({
-      ...p,
-      models: [...new Set(p.models)],
-      apiKey: p.apiKey || this.state.providers.find((old) => old.id === p.id)?.apiKey || '',
-    }))
+    const providers = edit.providers.map((p) => {
+      const old = this.state.providers.find((item) => item.id === p.id)
+      return {
+        ...p,
+        toolTransport: p.toolTransport ?? old?.toolTransport ?? 'text_compat',
+        models: [...new Set(p.models)],
+        apiKey: p.apiKey || old?.apiKey || '',
+      }
+    })
     const s: Stored = {
       ...this.state,
       providers,
@@ -195,7 +205,7 @@ export class ModelSettings {
     if ('connection' in input) return input.connection
     const saved = this.state.providers.find((p) => p.id === input.providerId)
     if (!saved) throw new SettingsError('找不到已保存的供应商', 404)
-    return { id: saved.id, protocol: saved.protocol, baseUrl: saved.baseUrl }
+    return { id: saved.id, protocol: saved.protocol, baseUrl: saved.baseUrl, toolTransport: saved.toolTransport }
   }
   private credentials(c: Connection) {
     const baseURL = baseFor(c)
@@ -203,39 +213,52 @@ export class ModelSettings {
     const same = old && old.protocol === c.protocol && baseFor(old) === baseURL
     if (!c.apiKey && old?.apiKey && !same)
       throw new SettingsError('测试新地址请填写 Key，或先保存连接变更')
-    return { baseURL, apiKey: c.apiKey || (same ? old.apiKey : '') || '' }
+    return {
+      baseURL, apiKey: c.apiKey || (same ? old.apiKey : '') || '',
+      transport: c.toolTransport ?? old?.toolTransport ?? 'text_compat',
+    }
   }
   async test(c: Connection, modelId: string, config:CallTuning & {role?: 'gm'|'writer'|'fast'} = {}) {
-    const { baseURL, apiKey } = this.credentials(c)
+    const { baseURL, apiKey, transport } = this.credentials(c)
     const slot=config.role && this.state.slots[config.role]
     const saved=slot && slot.providerId===c.id && slot.modelId===modelId ? callTuning.parse(slot) : {}
     const binding:Binding={ provider:c.protocol,model:modelId,baseURL,apiKey,...saved,...callTuning.parse(config) }
-    const tools = config.role==='gm' ? {probe_connection:tool({
-      description:'Confirm that this connection accepts function tools.',inputSchema:z.strictObject({value:z.literal('ok')}),
-    })} : undefined
+    const gm = config.role === 'gm'
+    const description = 'Confirm tool use on this connection.'
+    const schema = z.strictObject({ value: z.literal('ok') })
+    const prompt = gm ? 'Call probe_connection with value "ok".' : 'Reply OK.'
     const start = Date.now()
     try {
       const providerOptions=reasoningOptions(binding)
-      const result=await generateText({
-        model:modelFor(binding),
-        prompt:tools ? 'Call probe_connection with value "ok". Use the tool instead of replying in text.' : 'Reply OK.',
-        tools,providerOptions,
-        maxOutputTokens: tools || providerOptions ? 1024 : 16,
+      const settings = {
+        model: modelFor(binding), providerOptions,
+        maxOutputTokens: gm || providerOptions ? 1024 : 16,
         maxRetries: 0,
         abortSignal: AbortSignal.timeout(15000),
-      })
-      if (tools && !result.toolCalls.some(call=>call.toolName==='probe_connection' && !call.invalid))
-        throw new SettingsError('模型已响应，但未完成 GM 工具调用',502)
+      }
+      if (gm && transport === 'text_compat') {
+        await runTextTools({
+          settings, instructions: '', prompt,
+          tools: new Map([['probe_connection', { description, schema }]]),
+          maxSteps: 2, stopAfter: 'probe_connection', execute: async () => null,
+        })
+      } else {
+        const tools = gm ? { probe_connection: tool({ description, inputSchema: schema }) } : undefined
+        const result = await generateText({ ...settings, prompt, tools })
+        if (gm && !result.toolCalls.some(call => call.toolName === 'probe_connection' && !call.invalid))
+          throw new SettingsError('模型已响应，但未完成 GM 工具调用', 502)
+      }
       return { ok: true, elapsedMs: Date.now() - start }
     } catch (err) {
       if (err instanceof SettingsError) throw err
+      if (err instanceof TextToolError) throw new SettingsError('模型已响应，但未完成 GM 文本工具调用', 502)
       const status = APICallError.isInstance(err) ? err.statusCode : undefined
-      if (status===400 && tools && APICallError.isInstance(err) && /reasoning_effort/i.test(err.message+' '+err.responseBody))
+      if (status===400 && gm && transport === 'native' && APICallError.isInstance(err) && /reasoning_effort/i.test(err.message+' '+err.responseBody))
         throw new SettingsError('GM 工具探测失败（HTTP 400）：可将推理设为关闭，或使用支持工具的 Responses 接口',502)
       if (status && status >= 200 && status < 300)
         throw new SettingsError('供应商已响应，返回内容与所选协议不符', 502)
       throw new SettingsError(
-        (tools ? 'GM 工具探测失败' : '连接测试失败') + (status ? '（HTTP ' + status + '）' : '，请核对地址、模型和网络'),
+        (gm ? 'GM 工具探测失败' : '连接测试失败') + (status ? '（HTTP ' + status + '）' : '，请核对地址、模型和网络'),
         502,
       )
     }

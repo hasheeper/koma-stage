@@ -1,5 +1,6 @@
 import { MockLanguageModelV3 } from 'ai/test'
-import { modelRunner } from './models'
+import { mockHandoff } from './mock-models'
+import { modelRunner, type Binding } from './models'
 
 type Generate = MockLanguageModelV3['doGenerate']
 type Reply = Awaited<ReturnType<Generate>>
@@ -15,10 +16,27 @@ export function response(content: Reply['content']): Reply {
     },
   }
 }
-export function mockModels(gm: Generate, writer: Generate) {
+
+export function mockModels(gm: Generate, writer: Generate, toolTransport: Binding['toolTransport'] = 'native') {
   const binding = (model: string) => ({ model, provider: 'openai-compatible' as const })
   return modelRunner(
-    { gm: binding('gm'), writer: binding('writer') },
-    (b) => new MockLanguageModelV3({ modelId: b.model, doGenerate: b.model === 'gm' ? gm : writer }),
+    { gm: { ...binding('gm'), toolTransport }, writer: binding('writer') },
+    (b,role,preset) => new MockLanguageModelV3({
+      modelId:b.model,
+      doGenerate:role==='gm' && preset==='compaction'
+        ? async args=>response([{type:'text',text:mockHandoff(args.prompt)}])
+        : role==='gm' ? gm : writer,
+    }),
   )
+}
+
+// A task is the last user message, with unchanged context inherited from the anchor and earlier turns.
+export function currentTask(args:Parameters<Generate>[0]) {
+  const messages=args.prompt.filter(m=>m.role==='user').map(m=>{
+    const part=m.content[0]
+    if (part.type!=='text') throw Error('Missing task text')
+    return JSON.parse(part.text)
+  })
+  const context=Object.assign({},...messages.map(m=>m.context))
+  return {...messages.at(-1),context}
 }

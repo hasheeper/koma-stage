@@ -72,7 +72,7 @@ it('freezes emitted lore only in requests and adopted pages, and serves unsent s
   const host=api(ledger,info,'/surface','local')
   const gm=executionEvent.array().parse(ledger.history('local').find(f=>f.action==='respondScene')!.evidence).find(e=>e.kind==='model_start')!
   const messages=z.object({messages:z.object({role:z.string(),content:z.unknown()}).array()}).parse(gm.data).messages
-  const parts=z.array(z.object({text:z.string()})).parse(messages.find(m=>m.role==='user')!.content)
+  const parts=z.array(z.object({text:z.string()})).parse(messages.findLast(m=>m.role==='user')!.content)
   const task=JSON.parse(parts[0].text)
   expect(task.loreCandidates).toEqual([{bookId:'norrens',entryId:'mist-sea',title:'迷雾海的航路',when:expect.stringContaining('外海')}])
   for(const floor of ledger.history('local')) {

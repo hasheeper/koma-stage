@@ -12,7 +12,7 @@
     "test": "vitest run",
     "start": "node packages/server/dist/main.js",
     "verify:release": "tsx tests/release.ts",
-    "test:browser": "tsx tests/observation.ts && tsx tests/ecology.ts && tsx tests/dining-ui.ts",
+    "test:browser": "tsx tests/observation.ts && tsx tests/ecology.ts && tsx tests/model-settings-ui.ts && tsx tests/dining-ui.ts",
     "test:dining-live": "tsx tests/dining-ui.ts --live"
   },
   "devDependencies": {

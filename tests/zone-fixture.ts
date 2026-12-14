@@ -4,7 +4,7 @@ import type { Json } from '../packages/protocol/src/index'
 import { loadApp } from '../packages/server/src/app-package'
 import { database } from '../packages/server/src/database'
 import { Ledger } from '../packages/server/src/ledger'
-import { mockModels, response } from '../packages/server/src/model-fixture.test-support'
+import { currentTask, mockModels, response } from '../packages/server/src/model-fixture.test-support'
 
 export const windowLine = '听听看，窗上的雨和杯沿是不是一个声音？'
 export const windowNote = '窗上有雨。露缇可以用指尖轻叩杯沿，听两种声音的间隔。'
@@ -21,12 +21,12 @@ const opening = '<beat speaker="inner"><text>浅杯里的光停在桌边。露�
 const ask = (toolName:string,args:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(args)}])
 export const sceneProposal = {
   title:'杯底的光与窗上的雨', overview:'露缇从杯中的亮纹听到了窗上的雨。',
-  gmNote:'她把杯子留在窗边。', focusStar:'尚未点亮的回声', reinforce:['光'],
-  satellites:[{host:'光',name:'杯沿的亮纹',p:5,k:4,m:2}],
+  gmNote:'她把杯子留在窗边。', focusStar:'尚未点亮的回声',
   episodes:[
     {id:'cup',title:'杯底的光',startTurn:1,endTurn:1,summary:'她伸手遮住亮纹，试着看清光从哪里来。',
-      highlight:'你把杯子往前推一点。它会从这里过去吗？',deltas:[{label:'稳固认知',value:'光'}]},
+      reinforce:['光'],highlight:'你把杯子往前推一点。它会从这里过去吗？',deltas:[{label:'稳固认知',value:'光'}]},
     {id:'rain',title:'窗上的雨声',startTurn:2,endTurn:4,summary:'她分辨出杯沿的余音和窗上的雨声，把杯子留在窗边。',
+      satellites:[{host:'光',name:'杯沿的亮纹',p:5,k:4,m:2}],
       highlight:'明天再听。',deltas:[{label:'生成伴星',value:'杯沿的亮纹'}]},
   ],
 }
@@ -55,15 +55,14 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
         placement:{kind:'sequence' as const},text:'承接上一幕可见的动作。'}]}}
   }}}
   const models = mockModels(async args=>{
-    const msg = args.prompt.find(m=>m.role==='user')?.content.find(p=>p.type==='text')
-    const {event,loreCandidates} = JSON.parse(msg?.type==='text'? msg.text:'{}')
+    const {event,loreCandidates}=currentTask(args)
     if (event.action==='commit_scene_settlement') {
       await beforeSettlement?.()
       return ask('commit_scene_settlement',sceneProposal)
     }
     if (event.action==='finishSceneSeason') return ask('advance_season',{nextSeasonMemo:'再听听杯沿和窗上的雨声。'})
     const entering = event.action==='openScene'
-    const tools=args.prompt.flatMap(m=>m.role==='tool'?m.content.map(c=>'toolName' in c?c.toolName:''):[])
+    const tools=args.prompt.slice(args.prompt.findLastIndex(m=>m.role==='user')+1).flatMap(m=>m.role==='tool'?m.content.map(c=>'toolName' in c?c.toolName:''):[])
     const pick=event.payload.pick?.text
     const target=pick===forkLine?'迷雾海的航路':pick
     const entry=loreCandidates?.find((e:{title:string})=>e.title===target)

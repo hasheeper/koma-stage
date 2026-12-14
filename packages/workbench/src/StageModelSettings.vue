@@ -48,6 +48,10 @@ const protocols=Object.entries(protocolLabel).map(([id,label])=>({
   label,value:id as Connection['protocol'],icon:protocolIcon[id as Connection['protocol']],
 }))
 const roleIcon={gm:'i-clapper',writer:'i-annotate',fast:'i-wave'}
+const transports = [
+  { value: 'text_compat', label: '文本兼容' },
+  { value: 'native', label: '原生调用' },
+]
 const roleHint={gm:'导演与工具调用',writer:'剧场正文',fast:'轻量调用'}
 const hasModels=computed(()=>draft.value.providers.some(p=>p.models.length))
 const overview=computed(()=>!selected.value)
@@ -85,7 +89,7 @@ function resetProbe() {
 }
 watch(selected, resetProbe, { immediate: true, flush: 'sync' })
 watch(
-  () => [provider.value?.protocol, provider.value?.baseUrl, provider.value?.apiKey],
+  () => [provider.value?.protocol, provider.value?.baseUrl, provider.value?.apiKey, provider.value?.toolTransport],
   () => {
     if (working.value === 'save') return
     serial++
@@ -104,6 +108,7 @@ function addProvider() {
     id,
     name: '',
     protocol:'openai-compatible',
+    toolTransport:'text_compat',
     baseUrl: '',
     apiKey: '',
     models: [],
@@ -169,6 +174,7 @@ async function probe(action: 'list' | 'test' | 'gm') {
   const connection: Connection = {
     id: p.id,
     protocol: p.protocol,
+    toolTransport: p.toolTransport,
     baseUrl: p.baseUrl,
     apiKey: p.apiKey,
   }
@@ -286,11 +292,15 @@ function leave() {
               <div class="fld"><span>API 格式</span>
                 <ModelSelect label="API 格式" :value="provider.protocol" :options="protocols" @change="setProtocol"/>
               </div>
-              <label class="fld">Base URL
+              <div class="fld"><span>GM 工具传输</span>
+                <ModelSelect label="GM 工具传输" :value="provider.toolTransport ?? 'native'" :options="transports"
+                  @change="provider.toolTransport = $event === 'native' ? 'native' : 'text_compat'"/>
+              </div>
+              <label class="fld full">Base URL
                 <input v-model.trim="provider.baseUrl" type="url" spellcheck="false"
                   :placeholder="provider.protocol==='openai-compatible' ? 'https://…/v1' : '留空使用协议默认地址'"/>
               </label>
-              <label class="fld key">API Key
+              <label class="fld full">API Key
                 <input v-model="provider.apiKey" type="password" autocomplete="new-password" spellcheck="false"
                   :placeholder="saved?.hasApiKey ? '已设置 '+(saved.keySuffix ? '····'+saved.keySuffix : '')+' · 留空保留' : '输入密钥'"/>
               </label>
@@ -358,7 +368,9 @@ function leave() {
             <div v-for="r in roles" :key="r" class="role">
               <div class="s-row">
                 <AppIcon :name="roleIcon[r]"/>
-                <div class="role-title"><b>{{roleLabel[r]}}</b><p>{{roleHint[r]}}</p></div>
+                <div class="role-title"><b>{{roleLabel[r]}}</b><p>{{r === 'gm' && draft.slots.gm
+                  ? (slotProvider('gm')?.toolTransport === 'text_compat' ? '文本兼容' : '原生调用')
+                  : roleHint[r]}}</p></div>
                 <ModelSelect class="binding-select" :label="roleLabel[r]" :value="bindingKey(draft.slots[r])" :disabled="!!working"
                   :show-group="draft.providers.length>1"
                   :display-label="draft.slots[r] ? modelShortName(draft.slots[r].modelId) : undefined"
@@ -545,8 +557,8 @@ input::placeholder {color:#777}
   .wide .provider-row+.provider-row {border:0}
   .wide .provider-workbench {overflow:auto;background:var(--rp-bg-main);padding:24px clamp(24px,4vw,60px) 48px}
   .wide .provider-workbench>* {max-width:920px;margin:0 auto}
-  .wide .provider-form-grid {grid-template-columns:minmax(142px,1fr) minmax(0,2fr);column-gap:16px}
-  .wide .key {grid-column:1/-1}
+  .wide .provider-form-grid {grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+  .wide .full {grid-column:1/-1}
   .wide .connections h3 {font-size:16px}
   .wide .connections .provider-pane-head {margin-bottom:14px}
   .wide .role .s-row {padding:16px 14px 16px 20px}

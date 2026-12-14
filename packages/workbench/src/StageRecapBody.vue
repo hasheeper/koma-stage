@@ -44,10 +44,7 @@ const rows = computed(() => episodes.value.map((episode, index) => {
             <button type="button" class="episode-toggle" :aria-label="episode.title" :aria-expanded="episode.open"
               :aria-controls="detailId+'-'+index" @click="changed.set(episode.key,!episode.open)">
               <AppIcon name="i-chevron"/>
-              <span class="episode-title">{{ episode.title }}</span>
-              <span v-if="!episode.open && episode.deltas[0]" class="delta-preview">
-                {{ episode.deltas[0].label }} · {{ episode.deltas[0].value }}
-              </span>
+              <span class="episode-title" :title="episode.title">{{ episode.title }}</span>
             </button>
             <button v-if="episode.target" type="button" class="episode-jump" :aria-label="'定位到'+episode.range"
               @click="emit('jump',episode.target)">{{ episode.range }}<AppIcon name="i-arrow-up-right"/></button>
@@ -71,14 +68,13 @@ const rows = computed(() => episodes.value.map((episode, index) => {
 .recap-content { min-width: 0; font: 400 13px/1.65 var(--sans); }
 .episodes { margin: 0; padding: 0; list-style: none; }
 .episodes li+li { border-top: 1px solid #303030; }
-.episode-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.episode-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; }
 .episode-toggle, .episode-jump { display: flex; align-items: center; }
 .episode-toggle { flex: 1; gap: 7px; min-width: 0; min-height: 32px; border-radius: 5px; text-align: left; color: #d6d6d6; }
 .episode-toggle:hover { background: #252525; }
-.episode-title { flex: 0 1 auto; overflow-wrap: anywhere; }
+.episode-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .episode-toggle .ico { --ico: 13px; flex: none; color: #9a9a9a; transition: transform 120ms; }
 .episode-toggle[aria-expanded=true] .ico { transform: rotate(90deg); }
-.delta-preview { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #999; font-size: 11.5px; }
 .episode-jump { flex: none; gap: 3px; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: #808080; font: 400 12px/18px var(--mono); white-space: nowrap; }
 .episode-jump:is(:hover,:focus-visible) { background: #282828; color: #e0e0e0; }
 .episode-jump .ico { --ico: 12px; }

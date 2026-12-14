@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -82,6 +82,55 @@ it('keeps keys write-only, persists atomically, rejects stale or dangling bindin
   ).rejects.toThrow('新地址')
 })
 
+it('keeps existing connections native, defaults new ones to text and persists explicit switches', () => {
+  const dir = folder()
+  new ModelSettings(dir, emptySamples)
+  const old = provider('old', 'http://127.0.0.1:1/v1')
+  const fresh = provider('new', 'http://127.0.0.1:2/v1')
+  const { mode, slots } = edit(old)
+  writeFileSync(join(dir, 'settings/models.json'), JSON.stringify({ revision: 1, mode, slots, providers: [old] }))
+  const settings = new ModelSettings(dir, emptySamples)
+  expect(settings.read().providers[0].toolTransport).toBe('native')
+  const pairs = { mode, slots, providers: [old, fresh] }
+  const saved = settings.save({ ...pairs, expectedRevision: 1 })
+  expect(saved.providers.map(p => p.toolTransport)).toEqual(['native', 'text_compat'])
+  settings.save({ ...pairs, expectedRevision: 2, providers: [
+    { ...old, toolTransport: 'text_compat' }, { ...fresh, toolTransport: 'native' },
+  ] })
+  const reopened = new ModelSettings(dir, emptySamples)
+  const retained = reopened.save({ ...pairs, expectedRevision: 3 })
+  expect(retained.providers.map(p => p.toolTransport)).toEqual(['text_compat', 'native'])
+})
+
+it('probes text GM without native tools, rejects a plain OK and accepts a stop-stripped call', async () => {
+  const requests: Record<string, unknown>[] = []
+  let content = 'OK'
+  const base = await endpoint((_req, res, body) => {
+    requests.push(JSON.parse(body))
+    res.end(JSON.stringify({ id: 'probe', model: 'gm', choices: [
+      { index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' },
+    ] }))
+  })
+  const settings = new ModelSettings(folder(), emptySamples)
+  const p = provider('x', base)
+  settings.save(edit(p))
+  const saved = settings.source({ providerId: p.id })
+  const config = { role: 'gm', reasoningEffort: 'high' } as const
+  await expect(settings.test(saved, 'gm', config)).rejects.toThrow('未完成 GM 文本工具调用')
+  expect(requests).toHaveLength(2)
+  expect(JSON.stringify(requests[1].messages)).toContain('tool_result')
+  content = '<tool_call name="probe_connection">{"value":"ok"}'
+  await expect(settings.test(saved, 'gm', config)).resolves.toMatchObject({ ok: true })
+  expect(requests).toHaveLength(3)
+  for (const body of requests) {
+    expect(body).toMatchObject({ stop: ['</tool_call>'], reasoning_effort: 'high' })
+    expect(body.tools).toBeUndefined()
+    expect(body.tool_choice).toBeUndefined()
+  }
+  await expect(settings.test({ ...saved, toolTransport: 'native' }, 'gm', config)).rejects.toThrow('未完成 GM 工具调用')
+  expect(requests[3].tools).toMatchObject([{ function: { name: 'probe_connection' } }])
+})
+
 it('probes GM with a real tool call and sends the chosen Responses endpoint and reasoning effort', async () => {
   const requests:{path?:string; body:any}[]=[]
   const base=await endpoint((req,res,body)=>{
@@ -94,7 +143,7 @@ it('probes GM with a real tool call and sends the chosen Responses endpoint and 
     }
   })
   const settings=new ModelSettings(folder(),emptySamples)
-  const connection={id:'x',protocol:'openai-compatible' as const,baseUrl:base,apiKey:token}
+  const connection={id:'x',protocol:'openai-compatible' as const,toolTransport:'native' as const,baseUrl:base,apiKey:token}
   await expect(settings.test(connection,'gpt-6.1-terra',{role:'gm'})).rejects.toThrow('未完成 GM 工具调用')
   await expect(settings.test(connection,'gpt-6.1-terra',{role:'gm',endpoint:'responses',reasoningEffort:'none'})).resolves.toMatchObject({ok:true})
   expect(requests[0]).toMatchObject({path:'/v1/chat/completions',body:{tools:[{function:{name:'probe_connection'}}]}})
@@ -225,7 +274,10 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
         await blocked
       }
       const selected = samples.gm[gmRound === 1 ? 'openScene' : 'respondScene']
-      message = {
+      message = id === 'b' ? {
+        role: 'assistant',
+        content: '<tool_call name="' + selected.tool + '">' + JSON.stringify(selected.input),
+      } : {
         role: 'assistant',
         content: null,
         tool_calls: [
@@ -250,13 +302,14 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
         id: randomUUID(),
         created: 0,
         model: name,
-        choices: [{ message, finish_reason: name === 'gm' ? 'tool_calls' : 'stop' }],
+        choices: [{ message, finish_reason: name === 'gm' && id === 'a' ? 'tool_calls' : 'stop' }],
       }),
     )
   })
   const s = new ModelSettings(folder(), samples),
     a = provider('a', base.replace('/v1', '/a')),
     b = provider('b', base.replace('/v1', '/b'))
+  a.toolTransport = 'native'
   const first = edit(a)
   s.save(first)
   const db = database(':memory:')
@@ -285,12 +338,14 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
     release()
   }
   const receipt = (await opening).receipt
-  await issue('respondScene', { pick: { kind: 'custom', text: '杯子里有什么？' } })
+  const next = await issue('respondScene', { pick: { kind: 'custom', text: '杯子里有什么？' } })
+  const gm = ledger.journal.events(next.receipt.executionId).find(e => e.kind === 'model_start')
+  expect(gm?.data).toMatchObject({ providerId: 'b', toolTransport: 'text_compat', stopSequences: ['</tool_call>'] })
   expect(calls).toEqual(['a/writer', 'a/fast', 'a/gm', 'a/writer', 'a/fast', 'b/gm', 'b/writer'])
   const events = ledger.journal.events(receipt.executionId)
   expect(events[0].data).toMatchObject({ modelSettings: { mode: 'live', revision: 2 } })
   expect(events.filter((e) => e.kind === 'model_start').map((e) => e.data)).toEqual([
-    expect.objectContaining({ providerId: 'a', modelId: 'gm' }),
+    expect.objectContaining({ providerId: 'a', modelId: 'gm', toolTransport: 'native' }),
     expect.objectContaining({ providerId: 'a', modelId: 'writer' }),
     expect.objectContaining({ providerId: 'a', modelId: 'fast', role: 'repair' }),
   ])

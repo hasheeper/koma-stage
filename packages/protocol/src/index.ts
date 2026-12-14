@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { EpisodeMemory, EpisodeStep, MutationSource, StateNode } from './state-vfs'
+export type { EpisodeMemory, EpisodeStep, MutationSource } from './state-vfs'
 import { assemblyEntry, type WriterAssembly } from './preset'
 import {loreBook,loreRef,type LoreCatalog} from './lorebook'
 export * from './lorebook'
@@ -13,7 +15,18 @@ const id = z.string().min(1)
 export const zoneRef = z.object({ zoneId: id, title: id, zoneTurn: z.int().nonnegative() })
 export type ZoneRef = z.infer<typeof zoneRef>
 export const zoneInjection = z.object({ turn: z.int().positive(), text: id })
-export const zoneState = zoneRef.extend({ injections: zoneInjection.array(), activeLore:loreRef.extend({turn:z.int().positive()}).array().optional() })
+export const lensEntry = z.strictObject({
+  target: z.enum(['path','episode','book']),
+  id,
+  mode: z.enum(['select','emphasize','de_emphasize','suppress']),
+  hint: z.string().trim().min(1).max(100).optional(),
+})
+export type LensEntry = z.infer<typeof lensEntry>
+export const zoneState = zoneRef.extend({
+  injections: zoneInjection.array(),
+  activeLore:loreRef.extend({turn:z.int().positive()}).array().optional(),
+  lens: lensEntry.array().optional(),
+})
 export type ZoneState = z.infer<typeof zoneState>
 const role = z.enum(['system', 'user', 'assistant'])
 export const stageDeck = z.object({
@@ -195,6 +208,10 @@ export type Json = z.core.util.JSONType
 export type Outcome<S> = {
   state: S
   result: Json
+  source?: Exclude<MutationSource, 'episode'>
+  episodes?: readonly EpisodeStep<S>[]
+  /** True only on the commit that finalizes both sides of a scene. */
+  sceneJoined?: boolean
   kind?: 'read' | 'commit' | 'reset'
   runStart?: boolean
   display?: { label: string; text?: string; response?: string; zone?: ZoneRef }
@@ -214,9 +231,11 @@ export type ToolOutput = { value: Json; mutation?: Mutation }
 export interface GameTool<S> {
   description: string
   schema: z.ZodObject
+  taskSchema?(state: S): z.ZodObject | undefined
   execute(state: S, input: Record<string, unknown>, event: TaskEvent, catalog?:LoreCatalog): ToolOutput
 }
 export interface WriterPreset extends WriterAssembly {
+  memoryUsage?: {directory:number; scene:number; history:number}
   /** Authored response for an explicitly launched network-free demo. */
   demoRaw?: string
   publication?: { scope: PublicReply['scope']; format: ReplyFormat }
@@ -225,8 +244,14 @@ export interface WriterPreset extends WriterAssembly {
 export interface AgentExtension<S> {
   skill: string
   dispatch(state: S, event: TaskEvent): DispatchPolicy
-  projectContext(state: S, event: TaskEvent): Json
-  projectWriter(state: S, event: TaskEvent, call: WriterCall, catalog?:LoreCatalog): WriterPreset
+  stateVfs?(state: S, event?: TaskEvent, call?: WriterCall): Iterable<StateNode>
+  sceneLens?(state: S, event: TaskEvent): readonly LensEntry[] | undefined
+  /** Anchor fields use the same keys as projectContext, frozen at the checkpoint. */
+  projectAnchor?(state: S, catalog: LoreCatalog): Json
+  /** Project only the performed material, excluding unchosen suggestions. */
+  projectPerformance?(value: Json): Json
+  projectContext(state: S, event: TaskEvent, catalog?: LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>, incremental?: boolean): Json
+  projectWriter(state: S, event: TaskEvent, call: WriterCall, catalog?:LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>): WriterPreset
   displayReading?(presetId: string, value: Json): ReadingBlock[]
   writerSchema?: typeof writerCall | z.ZodObject
   tools: Record<string, GameTool<S>>
@@ -236,7 +261,7 @@ export interface AgentExtension<S> {
 }
 export const executionEventKind = z.enum([
   'running', 'dispatch', 'writer_request', 'writer_response', 'model_start', 'model_response', 'model_error', 'format_error',
-  'tool_call', 'tool_result', 'tool_error', 'writer_result', 'done', 'failed', 'cancelled',
+  'tool_call', 'tool_result', 'tool_error', 'writer_result', 'compaction', 'done', 'failed', 'cancelled',
 ])
 export type EventKind = z.infer<typeof executionEventKind>
 export const executionEvent = identity.extend({

@@ -74,14 +74,16 @@ export function makeTurns(
   }
   const turns: Turn[] = []
   const checkpoints = new Map(history.map(f => [f.checkpointId, f.presentation.display.zone]))
-  for (const [id, events] of byId) {
+  const visibleCheckpoints = new Set(s.checkpoints.map(cp=>cp.id))
+  for (const [id, trace] of byId) {
+    const events=trace.filter(e=>e.kind!=='compaction' || visibleCheckpoints.has(String(object(e.data).coveredThroughCheckpointId)))
     const f = floors.get(id),
       start = events.find((e) => e.kind === 'running'),
       input = object(start?.data)
     const action = f?.action ?? str(input.action),
       spec = v.actions[action]
     if (v.stream && !v.stream.actions.includes(action)) continue
-    const last = events.at(-1)
+    const last = events.findLast(e=>e.kind!=='compaction')
     const status: Status =
       last?.kind === 'failed' || last?.kind === 'cancelled' || last?.kind === 'done'
         ? last.kind

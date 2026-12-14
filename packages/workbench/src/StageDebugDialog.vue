@@ -26,6 +26,7 @@ const elapsed = computed(() => {
 })
 const labels: Record<string, string> = {
   writer_request:'送模消息', writer_response:'预填与完整回包', tool_call:'工具入参', tool_result:'工具结果',
+  compaction: '上下文压缩',
   model_start: '模型请求',
   model_response: '原始响应',
   model_error: '供应商错误',
@@ -52,13 +53,16 @@ const steps = computed(() => {
     const next = events[i + 1]
     const reply = next && isReply(e, next) ? next : undefined
     if (reply) i++
-    const failed = (reply ?? e).kind.endsWith('_error')
+    const failed = (reply ?? e).kind.endsWith('_error') || (e.kind==='compaction' && data.status==='failed')
     let title = labels[e.kind]
     let subtitle = '', meta = ''
     if (e.kind === 'model_start') {
       title = callTitles[String(data.role)] ?? '模型调用'
       if (typeof data.model === 'string' && data.model !== data.role) subtitle = modelShortName(data.model)
       if (reply && reply.at > e.at) meta = duration(e, reply)
+    } else if (e.kind === 'compaction') {
+      subtitle = data.reason === 'scene' ? '场间交接' : '场中应急'
+      if (typeof data.after === 'number') meta = String(data.before) + ' → ' + data.after + ' tok（估算）'
     } else if (e.kind.startsWith('tool_')) {
       if (reply) title = '工具调用'
       subtitle = props.turn.tools.find(t => t.id === data.toolCallId)?.verb ?? String(data.name ?? '')

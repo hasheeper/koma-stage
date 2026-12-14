@@ -97,12 +97,45 @@ export function database(path: string) {
     CREATE TABLE IF NOT EXISTS floors (
       id TEXT PRIMARY KEY, branchId TEXT NOT NULL REFERENCES branches(id), checkpointId TEXT NOT NULL UNIQUE REFERENCES checkpoints(id),
       action TEXT NOT NULL,input TEXT NOT NULL,presentation TEXT NOT NULL,executionId TEXT NOT NULL UNIQUE REFERENCES executions(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TABLE IF NOT EXISTS episodes (
+      episodeId TEXT PRIMARY KEY NOT NULL, sourceEpisodeId TEXT NOT NULL CHECK(length(trim(sourceEpisodeId))>0),
+      checkpointId TEXT NOT NULL REFERENCES checkpoints(id), zoneId TEXT NOT NULL,
+      gmFloorId TEXT NOT NULL REFERENCES floors(id), startFloorId TEXT NOT NULL REFERENCES floors(id),
+      endFloorId TEXT NOT NULL REFERENCES floors(id), startTurn INTEGER NOT NULL CHECK(startTurn>=1),
+      endTurn INTEGER NOT NULL CHECK(endTurn>=startTurn), title TEXT NOT NULL CHECK(length(trim(title))>0),
+      summary TEXT NOT NULL CHECK(length(trim(summary))>0), digest TEXT NOT NULL CHECK(length(trim(digest)) BETWEEN 1 AND 25),
+      quote TEXT NOT NULL CHECK(length(trim(quote))>0),
+      UNIQUE(checkpointId,startTurn), UNIQUE(checkpointId,sourceEpisodeId)) STRICT;
+    CREATE TABLE IF NOT EXISTS episode_mutations (
+      checkpointId TEXT NOT NULL REFERENCES checkpoints(id), ordinal INTEGER NOT NULL CHECK(ordinal>=1),
+      source TEXT NOT NULL CHECK(source IN ('episode','scene','season','action','run')),
+      sourceId TEXT NOT NULL CHECK(length(sourceId)>0), path TEXT NOT NULL CHECK(path GLOB '/?*'),
+      op TEXT NOT NULL CHECK(op IN ('add','update','remove','touch')),
+      payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'
+        AND (op NOT IN ('remove','update') OR json_type(payload,'$.before') IS NOT NULL)
+        AND (op NOT IN ('add','update') OR json_type(payload,'$.after') IS NOT NULL)
+        AND (op!='touch' OR json_type(payload,'$.value') IS NOT NULL)),
+      PRIMARY KEY(checkpointId,ordinal)) STRICT;
+    CREATE INDEX IF NOT EXISTS mutation_paths ON episode_mutations(path,checkpointId);
+    CREATE INDEX IF NOT EXISTS mutation_sources ON episode_mutations(source,sourceId);
+    CREATE TRIGGER IF NOT EXISTS require_episode_source BEFORE INSERT ON episode_mutations
+      WHEN NEW.source='episode' AND NOT EXISTS (
+        SELECT 1 FROM episodes WHERE episodeId=NEW.sourceId AND checkpointId=NEW.checkpointId
+      ) BEGIN SELECT RAISE(ABORT,'分幕与变更检查点不一致'); END;
     CREATE TABLE IF NOT EXISTS executions (
       id TEXT PRIMARY KEY,sessionId TEXT NOT NULL REFERENCES sessions(id),branchId TEXT NOT NULL REFERENCES branches(id),
       clientRequestId TEXT NOT NULL,fingerprint TEXT NOT NULL,receipt TEXT NOT NULL,UNIQUE(sessionId,branchId,clientRequestId));
     CREATE TABLE IF NOT EXISTS branch_public_reads (
       branchId TEXT NOT NULL REFERENCES branches(id),executionId TEXT NOT NULL REFERENCES executions(id),
       PRIMARY KEY(branchId,executionId));
+    CREATE TABLE IF NOT EXISTS gm_turns (
+      checkpointId TEXT PRIMARY KEY REFERENCES checkpoints(id), turn TEXT NOT NULL CHECK(json_valid(turn))) STRICT;
+    CREATE TABLE IF NOT EXISTS gm_joins (
+      checkpointId TEXT PRIMARY KEY REFERENCES checkpoints(id), executionId TEXT NOT NULL REFERENCES executions(id)) STRICT;
+    CREATE TABLE IF NOT EXISTS gm_anchors (
+      checkpointId TEXT NOT NULL REFERENCES checkpoints(id), version INTEGER NOT NULL,
+      baseline TEXT NOT NULL, refs TEXT NOT NULL CHECK(json_valid(refs)), reason TEXT NOT NULL,
+      PRIMARY KEY(checkpointId,version)) STRICT;
     CREATE TABLE IF NOT EXISTS summaries (
       coveredThroughCheckpointId TEXT NOT NULL REFERENCES checkpoints(id),perspectiveScope TEXT NOT NULL,
       summaryVersion INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(coveredThroughCheckpointId,perspectiveScope,summaryVersion));`)

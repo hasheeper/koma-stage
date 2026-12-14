@@ -30,10 +30,11 @@ export function draftFrom(s: PublicSettings): SettingsInput {
     expectedRevision: s.revision,
     mode: s.mode,
     slots: Object.fromEntries(roles.map(role=>[role,s.slots[role] && {...s.slots[role]}])) as Slots,
-    providers: s.providers.map(({ id, name, protocol, baseUrl, models }) => ({
+    providers: s.providers.map(({ id, name, protocol, toolTransport, baseUrl, models }) => ({
       id,
       name,
       protocol,
+      toolTransport: toolTransport ?? 'native',
       baseUrl,
       models: [...models],
       apiKey: '',

@@ -18,7 +18,14 @@ import { ModelSettings } from '../packages/server/src/model-settings'
 const live=process.argv.includes('--live')
 const configPath=process.env.KOMA_MODELS
 if (live && !configPath) throw Error('KOMA_MODELS 需要指向宿主模型配置')
-type CapturedRequest = {model:string; messages:{role:string;content:string}[]; reasoning_effort?:string}
+type CapturedRequest = {
+  model:string
+  messages:{role:string;content:string}[]
+  reasoning_effort?:string
+  tools?:unknown[]
+  tool_choice?:unknown
+  stop?:string[]
+}
 const captures: CapturedRequest[] = []
 const sceneProposal = {
   focusStar:'光', gmNote:'看了杯子的影子', title:'杯子的影子',
@@ -70,7 +77,11 @@ const provider=createServer(async (req,res)=>{
       if(declineSettlement) {declineSettlement=false;return rejectProvider(res,429,rateLimit)}
       name='commit_scene_settlement';args=sceneProposal
     } else if(event.action==='finishSceneSeason') {await pause(300);name='advance_season';args={inspirationDelta:2}}
-    toolCalls=[{id:crypto.randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}]
+    if (request.stop?.[0] === '</tool_call>') {
+      content = '<tool_call name="' + name + '">' + JSON.stringify(args)
+    } else {
+      toolCalls=[{id:crypto.randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}]
+    }
   }
   else if(declineFree && currentInput.includes('今天回去吧')) {
     declineFree=false
@@ -98,7 +109,7 @@ const tmp=await mkdtemp(join(tmpdir(),'stage-dining-')), db=database(join(tmp,'t
 const settings=live ? undefined : new ModelSettings(tmp,samples)
 const bind=(modelId:string)=>({providerId:'fixture',modelId})
 settings?.save({expectedRevision:0,mode:'live',slots:{gm:bind('gm'),writer:bind('writer'),fast:bind('fast')},
-  providers:[{id:'fixture',name:'本地替身',protocol:'openai-compatible',baseUrl:baseURL,models:['gm','writer','writer-next','fast']}]})
+  providers:[{id:'fixture',name:'本地替身',protocol:'openai-compatible',toolTransport:'native',baseUrl:baseURL,models:['gm','writer','writer-next','fast']}]})
 const ledger=new Ledger(db,extension,info.release,live ? modelRunner(readBindings(configPath!)) : undefined,false,settings)
 const start=extension.initial() as {game:{run:{slice:number;items:unknown[]}}}
 // Select a real inventory instance through the room's tray before the common fork point.
@@ -364,6 +375,9 @@ try {
     await page.getByRole('heading',{name:'模型与供应商'}).waitFor()
     await page.getByRole('button',{name:'Writer',exact:true}).click()
     await page.getByRole('menuitemradio',{name:'本地替身 / writer-next',exact:true}).click()
+    await page.getByRole('button',{name:'编辑连接 本地替身'}).click()
+    await page.getByRole('button',{name:'GM 工具传输'}).click()
+    await page.getByRole('menuitemradio',{name:'文本兼容'}).click()
     await page.getByRole('button',{name:'保存设置'}).click()
     await retryButton.waitFor()
   })
@@ -452,7 +466,22 @@ try {
   if(!live) assert.equal(read().inspirationBonus,2)
   assert.equal(commands.filter(x=>x==='enterScene').length,1)
   assert.equal(commands.filter(x=>x==='openScene').length,1)
-  if(!live) assert.ok(captures.some(c=>c.model==='gm' && c.messages.at(-1)?.content.includes('今天回去吧')))
+  if (!live) {
+    const textGM = captures.filter(c => c.model === 'gm' && c.stop?.[0] === '</tool_call>')
+    assert.ok(textGM.some(c => c.messages.at(-1)?.content.includes('今天回去吧')))
+    const actions = textGM.map(c => JSON.parse(c.messages.at(-1)!.content).event.action)
+    assert.ok(actions.includes('commit_scene_settlement'))
+    assert.ok(actions.includes('finishSceneSeason'))
+    const settlement=textGM[actions.lastIndexOf('commit_scene_settlement')].messages
+    const season=textGM[actions.indexOf('finishSceneSeason')].messages
+    assert.deepEqual(season.slice(0,settlement.length),settlement)
+    const added=JSON.parse(season.at(-1)!.content)
+    assert.equal(added.context.本场,undefined)
+    assert.equal(added.context.世界书,undefined)
+    assert.ok(added.records.every((r:{performance?:unknown})=>!r.performance))
+    assert.ok(textGM.every(c => !c.tools && !c.tool_choice))
+    assert.ok(captures.filter(c => c.model !== 'gm').every(c => !c.tools && !c.stop))
+  }
   assert.deepEqual(errors,[])
   if(!live) {
     await writeFile(join(out,'mock-requests.json'),JSON.stringify(captures,null,2))
@@ -475,11 +504,17 @@ try {
     assert.equal(await child.getAttribute('aria-checked'),'true')
     assert.equal(captures.length,modelCalls)
   }
+  // Release the dining iframe and its WebGL surfaces before the long room tour.
+  if (!live) await page.close()
   if (!live) await (await import('./rooms-ui')).verifyRooms(browser,out,free)
+  if (!live) await (await import('./outings-ui')).verifyOutings(browser,out,free)
+  if (!live) await (await import('./tides-ui')).verifyTides(browser,out,free)
+  if (!live) await (await import('./ending-ui')).verifyEnding(browser,out,free)
+  if (!live) await (await import('./next-run-ui')).verifyNextRun(browser,out,free)
   console.log('verified real iframe P1, local pages +0, A/B choices, both closing orders, four wire samples and shared retry budget')
 } catch(e) {
   console.error('commands',commands,'phase',read().phase,'background',ledger.pendingError('local')?'failed':'idle')
-  await page.screenshot({path:join(out,'failure.png'),timeout:3000}).catch(()=>{})
+  if (!page.isClosed()) await page.screenshot({path:join(out,'failure.png'),timeout:3000}).catch(()=>{})
   throw e
 } finally {
   releaseFarewell?.();releaseSettlement?.();await browser.close();site.hostServer.close();site.surfaceServer?.close();if(provider.listening)provider.close();db.close()

@@ -6,10 +6,12 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z, type EventKind, type Json } from '@koma/protocol'
-import { callTuning } from './settings-contract'
+import { estimateTokens } from '@koma/protocol/state-vfs'
+import { callTuning, toolTransport } from './settings-contract'
 
 const binding = z.object({
   ...callTuning.shape,
+  toolTransport: toolTransport.optional(),
   provider: z.enum(['openai', 'openai-compatible', 'google', 'anthropic']),
   model: z.string().min(1),
   baseURL: z.url().optional(),
@@ -21,6 +23,7 @@ const binding = z.object({
   thinkingOff: z.boolean().optional(),
   temperature: z.number().optional(),
   maxOutputTokens: z.int().positive().optional(),
+  contextWindow: z.int().positive().optional(),
   timeoutMs: z.int().positive().optional(),
 })
 export const bindings = z.object({
@@ -88,7 +91,8 @@ export function errorDetail(error: unknown) {
   return { name:detail?.name || 'Error', message, ...(stack && stack !== message && {stack}) }
 }
 export type Model = Parameters<typeof wrapLanguageModel>[0]['model']
-export type ModelAccess = ReturnType<typeof modelRunner>
+type Capacity = Pick<Binding,'contextWindow'|'maxOutputTokens'|'toolTransport'>
+export type ModelAccess = ReturnType<typeof createRunner> & {gmCapacity?:Capacity}
 type Role = 'gm' | 'writer' | 'repair'
 export function reasoningOptions(b:Binding):Parameters<Model['doGenerate']>[0]['providerOptions'] {
   const effort=b.reasoningEffort ?? (b.thinkingOff ? 'none' : 'default')
@@ -98,7 +102,13 @@ export function reasoningOptions(b:Binding):Parameters<Model['doGenerate']>[0]['
   if (b.provider==='openai' || b.endpoint==='responses') return {openai:{reasoningEffort:effort,...(b.reasoningEffort && {forceReasoning:true})}}
   return {compatible:{reasoningEffort:effort}}
 }
-export function modelRunner(config: Bindings, resolveModel: (b: Binding, role: Role, presetId: string) => Model = modelFor) {
+type ResolveModel = (b: Binding, role: Role, presetId: string) => Model
+export function modelRunner(config: Bindings, resolveModel:ResolveModel = modelFor):ModelAccess {
+  const {contextWindow,maxOutputTokens,toolTransport} = config.gm
+  return Object.assign(createRunner(config,resolveModel),{gmCapacity:{contextWindow,maxOutputTokens,toolTransport}})
+}
+
+function createRunner(config: Bindings, resolveModel:ResolveModel) {
   const unsupported = new Set<string>()
   const toolsWithoutReasoning = new Set<string>()
   return (
@@ -114,14 +124,21 @@ export function modelRunner(config: Bindings, resolveModel: (b: Binding, role: R
     const key = JSON.stringify([b.provider, b.baseURL, b.model,b.endpoint ?? 'chat'])
     const model = resolveModel(b, role, presetId)
     const options = reasoningOptions(b)
-    const mark = { role, presetId, toolCallId, provider: model.provider === 'stage-mock' ? 'mock' : b.provider, providerId: b.providerId, model: b.model, modelId: b.model, endpoint:b.endpoint }
+    const transport = role === 'gm' ? b.toolTransport ?? 'native' : undefined
+    const mark = { role, presetId, toolCallId, toolTransport: transport, provider: model.provider === 'stage-mock' ? 'mock' : b.provider, providerId: b.providerId, model: b.model, modelId: b.model, endpoint:b.endpoint }
     return {
       protocol: b.provider,
+      ...(transport && { toolTransport: transport }),
       model: wrapLanguageModel({
         model,
         middleware: {
           specificationVersion: 'v3',
           async wrapGenerate({ params }) {
+            const promptTokens = estimateTokens(JSON.stringify(params.prompt))
+            const toolTokens = params.tools?.length ? estimateTokens(JSON.stringify(params.tools)) : 0
+            const remaining = b.contextWindow && b.contextWindow - promptTokens - toolTokens - (params.maxOutputTokens ?? b.maxOutputTokens ?? 0)
+            const contextEstimate = {promptTokens,toolTokens,remaining}
+            if (remaining !== undefined && remaining < 0) throw Error('本轮输入与预留输出超过模型上下文窗口')
             // Retry one transport step only. Executed tools are never replayed.
             let stepAttempts = 0
             const hasCompatibleTools = b.provider === 'openai-compatible' && b.endpoint!=='responses' && !options && params.tools?.some(tool=>tool.type==='function')
@@ -135,7 +152,8 @@ export function modelRunner(config: Bindings, resolveModel: (b: Binding, role: R
                 : !b.reasoningEffort && unsupported.has(key) ? undefined : options
               emit(
                 'model_start',
-                  wire({ ...mark, attempt: stepAttempts, messages: params.prompt, providerOptions, toolChoice:params.toolChoice }),
+                wire({ ...mark, contextEstimate, attempt: stepAttempts, messages: params.prompt, providerOptions,
+                  toolChoice: params.toolChoice, stopSequences: params.stopSequences }),
               )
               try {
                 const reply = await model.doGenerate({

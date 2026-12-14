@@ -1,6 +1,7 @@
 import { z } from '@koma/protocol'
 
 export const protocols = z.enum(['openai', 'anthropic', 'google', 'openai-compatible'])
+export const toolTransport = z.enum(['text_compat', 'native'])
 export const mode = z.enum(['live', 'mock'])
 const name = z.string().trim().min(1)
 const endpoint = z
@@ -24,6 +25,7 @@ const endpoint = z
 export const connection = z.strictObject({
   id: name,
   protocol: protocols,
+  toolTransport: toolTransport.optional(),
   baseUrl: endpoint,
   apiKey: z.string().trim().optional(),
 })

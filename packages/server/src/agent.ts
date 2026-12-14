@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ToolChoiceViolationError, ToolLoopAgent, generateText, stepCountIs, tool, type ToolSet } from 'ai'
 import {
-  compileWriterPreset, restoreWriterText, type AssemblyEntry, type ModelMessage,
+  z, compileWriterPreset, restoreWriterText, type AssemblyEntry, type ModelMessage,
   writerCall,
   publicReply,
   writerPage,
@@ -18,7 +18,12 @@ import {
 import {loreLibrary,snapshotLore} from './lore-library'
 import {applyPresetRules} from './preset-rules'
 import { errorDetail, wire, type Emit, type ModelAccess } from './models'
+import { canonical } from './database'
+import { gmCatalog, gmSystem } from './gm-catalog'
+import { contextDelta, replay, type Line, type GMTurn } from './timeline'
 import { GM_CONSTITUTION } from './gm-constitution'
+import type { WorkingMemory } from './working-memory'
+import { runTextTools, type ToolSpec } from './text-tools'
 
 export interface Staged<S> {
   mutations: Mutation[]
@@ -26,6 +31,8 @@ export interface Staged<S> {
   publicReplies: PublicReply[]
   outcome: Outcome<S>
   floorId: string
+  deferred?: boolean
+  gmTurn?: GMTurn
 }
 export function reduceMutation<S>(
   app: KomaApp<S>,
@@ -63,25 +70,36 @@ export async function runAgent<S>(
   models: ModelAccess | undefined,
   signal: AbortSignal,
   emit: Emit,
+  memory?: WorkingMemory<S>,
+  line?: Line,
 ): Promise<Staged<S>> {
   const extension = app.agent!
   const catalog=app.readLoreCatalog?.() ?? []
+  const tools = {...extension.tools,...memory?.tools}
   const floorId = randomUUID()
   const mutations: Mutation[] = [],
     presentations: Json[] = [],
     publicReplies: PublicReply[] = []
   let outcome: Outcome<S> = { state: initial, result: null, kind: 'read' }
+  let gmTurn: GMTurn | undefined
   let stopped = false
-  const stage = (output: ToolOutput) => {
+  let deferred = false
+  const stage = (output: ToolOutput, terminal = false) => {
     signal.throwIfAborted()
     if (output.mutation) {
-      outcome = reduceMutation(app, outcome.state, output.mutation, event, floorId)
+      // A joined close must see the latest player receipt inside the commit transaction.
+      deferred = terminal && extension.joinedActions?.includes(event.action) === true
+      if (!deferred) outcome = reduceMutation(app, outcome.state, output.mutation, event, floorId)
       mutations.push(output.mutation)
     }
     return output.value
   }
   async function writer(call: WriterCall, toolCallId: string, writerSignal: AbortSignal) {
-    const preset = extension.projectWriter(outcome.state, event, call, catalog)
+    const recall = memory?.recall(outcome.state,call)
+    const preset = extension.projectWriter(outcome.state, event, call, catalog, recall?.episodes,memory?.coveredScenePaths)
+    const historyRecall = recall && {
+      tokens:recall.tokens, episodes:recall.episodes.map(({episodeId,reasons})=>({episodeId,reasons})),
+    }
     const budget = { left: 3 }
     const spec=preset.preset
     const historyTexts=await applyPresetRules(preset.history.map(h=>h.content),spec.rules,'Prompt-Only',writerSignal)
@@ -100,7 +118,7 @@ export async function runAgent<S>(
       const prefill=role==='writer' && spec.assistantPrefill ? spec.assistantPrefill : ''
       const settings=role==='writer' ? first : models?.('repair',profile,writerSignal,emit,budget,toolCallId)
       const seq=emit('writer_request',wire({role,toolCallId,presetId:spec.presetId,codecRef:spec.codecRef,protocol:settings?.protocol,mergePolicy:role==='writer'?policy:'none',
-        prefill,messages,...(role==='writer' && {entries:compiled.entries,...lore}),
+        prefill,messages,...(role==='writer' && {entries:compiled.entries,...lore,historyRecall,memoryUsage:preset.memoryUsage}),
         ...(role==='writer' && mapped && {roleMapping:'Google · 后置 system 按原位转为 user，相邻 user 合并'})}))
       if(typeof seq==='number') {
         if(role==='writer') contextSeq=seq
@@ -159,15 +177,22 @@ export async function runAgent<S>(
     input: Record<string, unknown>,
     id: string,
     activeSignal = signal,
+    assistantText?: string,
   ) {
     activeSignal.throwIfAborted()
-    emit('tool_call', wire({ name, toolCallId: id, input }))
+    emit('tool_call', wire({ name, toolCallId: id, input, assistantText }))
     try {
       const value =
         name === 'run_writer'
           ? await writer(writerCall.parse(input), id, activeSignal)
-          : stage(extension.tools[name].execute(outcome.state, input, event, catalog))
+          : stage(tools[name].execute(outcome.state, input, event, catalog),
+              policy.lane === 'agent' && policy.stopAfter === name)
       emit('tool_result', wire({ name, toolCallId: id, value }))
+      if (gmTurn) {
+        const performed = name==='run_writer' && extension.projectPerformance
+        gmTurn.calls.push({name,id,input,assistant:assistantText,
+          value:performed ? {performance:performed(value)} : value})
+      }
       if (policy.lane === 'agent' && policy.stopAfter === name) stopped = true
       return value
     } catch (error) {
@@ -184,83 +209,126 @@ export async function runAgent<S>(
       (policy.stopAfter && !policy.tools.includes(policy.stopAfter))
     )
       throw Error('无效的宿主调度策略')
-    const tools: ToolSet = Object.create(null)
-    let tail = Promise.resolve()
-    let failure: { error: unknown } | undefined
-    for (const name of policy.tools) {
-      const spec =
-        name === 'run_writer'
-          ? {
-              description: '委派无工具的文笔子代理。提交本轮预设、阶段、公开简报与导演决定。',
-              schema: extension.writerSchema ?? writerCall,
-            }
-          : Object.hasOwn(extension.tools, name)
-            ? extension.tools[name]
-            : undefined
+    const catalogTools = gmCatalog(extension,tools)
+    const specs = new Map<string, ToolSpec>()
+    const allowed = [...policy.tools]
+    const taskSchemas:Record<string,unknown> = {}
+    for (const name of allowed) {
+      const spec = catalogTools.get(name)
       if (!spec) throw Error('未注册工具 ' + name)
-      tools[name] = tool({
-        description: spec.description,
-        inputSchema: spec.schema,
-        execute: (input, { toolCallId, abortSignal }) => {
-          // Providers may return parallel calls. Never run siblings beyond the brake or after a failure.
-          const pending = tail.then(async () => {
-            if (failure) throw failure.error
-            if (stopped) return { skipped: 'host_stop' }
-            return invoke(
-              name,
-              input,
-              toolCallId,
-              abortSignal ? AbortSignal.any([signal, abortSignal]) : signal,
-            )
-          })
-          tail = pending.then(
-            () => {},
-            (error) => {
-              failure ??= { error }
-            },
-          )
-          return pending
-        },
-      })
+      const schema = tools[name]?.taskSchema?.(initial)
+      if (schema) {
+        const {required,...current}=z.toJSONSchema(schema,{io:'input'})
+        const {required:_,...common}=z.toJSONSchema(spec.schema,{io:'input'})
+        taskSchemas[name]=canonical(current)===canonical(common) ? {required} : {...current,required}
+      }
+      specs.set(name,schema ? {...spec,schema} : spec)
     }
+    const declared=line ? catalogTools : specs
     if (!models) throw Error('导演需要模型绑定')
-    const {protocol:_,...settings} = models('gm', event.action, signal, emit, { left: policy.maxSteps * 3 })
-    const prompt = (state: S) => JSON.stringify({ event, context: extension.projectContext(state, event),
-      ...(policy.tools.includes('activate_lore_entry') && {loreCandidates:loreLibrary(catalog).candidates}) })
-    const instructions = [GM_CONSTITUTION, extension.skill, policy.task].filter(Boolean).join('\n\n')
+    const {protocol:_, toolTransport, ...settings} = models('gm', event.action, signal, emit, { left: policy.maxSteps * 3 })
+    const history=line ? replay(line,toolTransport==='text_compat') : []
+    const recall = memory?.recall(initial)
+    const projected = extension.projectContext(initial,event,catalog,recall?.episodes,memory?.coveredScenePaths,!!line)
+    const delta=line && contextDelta(line,projected)
+    const prompt = JSON.stringify({
+      event, context:delta?.context ?? projected,
+      ...(line && {task:policy.task,allowed,required:policy.stopAfter,taskSchemas,
+        origin:app.describePlayer?.(initial,event)?.playerOrigin,records:memory?.since(line)}),
+      ...(memory && policy.tools.includes('inspect_state') && {memory:{
+        ...memory.index(initial,catalog),
+        episodes:recall?.episodes.map(({episodeId,reasons})=>({episodeId,reasons})),
+      }}),
+      ...(policy.tools.includes('activate_lore_entry') && {loreCandidates:loreLibrary(catalog).candidates}),
+    })
+    if (delta) gmTurn={prompt,calls:[],contextHashes:delta.contextHashes}
+    const instructions = line ? gmSystem(extension.skill) : [GM_CONSTITUTION, extension.skill, policy.task].filter(Boolean).join('\n\n')
     const missingDelivery = () => Error(policy.stopAfter === 'run_writer'
       ? '导演未调用 Writer 交付本轮演出，可以重试本轮。'
       : '导演未使用 ' + policy.stopAfter + ' 提交本轮结果。')
-    const finish = <T>(pending: Promise<T>) => pending.finally(async () => {
-      await tail
-      if (failure) throw failure.error
-    }).catch(error => {
-      if (policy.stopAfter && ToolChoiceViolationError.isInstance(error)) throw missingDelivery()
-      throw error
-    })
-    const agent = new ToolLoopAgent({
-      ...settings,
-      tools,
-      instructions,
-      prepareStep: ({ stepNumber }) =>
-        policy.stopAfter && stepNumber === policy.maxSteps - 1
-          ? { activeTools: [policy.stopAfter], toolChoice: { type: 'tool', toolName: policy.stopAfter } }
-          : {},
-      stopWhen: [() => stopped || !!failure, stepCountIs(policy.maxSteps)],
-    })
-    let reply = await finish(agent.generate({ prompt: prompt(initial), abortSignal: settings.abortSignal }))
-    if (policy.stopAfter === 'run_writer' && !stopped && reply.steps.length < policy.maxSteps) {
-      // A plain-text or empty reply can stop the SDK loop before its final required-tool step.
-      reply = await finish(generateText({
+
+    const runNative = async () => {
+      const tools: ToolSet = Object.create(null)
+      let tail = Promise.resolve()
+      let failure: { error: unknown } | undefined
+      for (const [name, spec] of declared) {
+        tools[name] = tool({
+          description: spec.description,
+          inputSchema: spec.schema,
+          execute: (input, { toolCallId, abortSignal }) => {
+            // Providers may return parallel calls. Never run siblings beyond the brake or after a failure.
+            const pending = tail.then(async () => {
+              if (failure) throw failure.error
+              if (stopped) return { skipped: 'host_stop' }
+              const admitted = specs.get(name)
+              if (!admitted) throw Error('本次任务未准入工具 ' + name)
+              return invoke(
+                name,
+                admitted===spec ? input : admitted.schema.parse(input),
+                toolCallId,
+                abortSignal ? AbortSignal.any([signal, abortSignal]) : signal,
+              )
+            })
+            tail = pending.then(
+              () => {},
+              (error) => {
+                failure ??= { error }
+              },
+            )
+            return pending
+          },
+        })
+      }
+      const finish = <T>(pending: Promise<T>) => pending.finally(async () => {
+        await tail
+        if (failure) throw failure.error
+      }).catch(error => {
+        if (policy.stopAfter && ToolChoiceViolationError.isInstance(error)) throw missingDelivery()
+        throw error
+      })
+      const agent = new ToolLoopAgent({
         ...settings,
         tools,
-        activeTools: ['run_writer'],
-        toolChoice: 'required',
-        system: instructions + '\n上一条回复没有交付演出。现在按本轮任务调用 run_writer，完成交付。',
-        prompt: prompt(outcome.state),
-      }))
+        instructions,
+        prepareStep: ({ stepNumber }) =>
+          policy.stopAfter && stepNumber === policy.maxSteps - 1
+            ? { ...(!line && {activeTools:[policy.stopAfter]}), toolChoice: { type: 'tool', toolName: policy.stopAfter } }
+            : {},
+        stopWhen: [() => stopped || !!failure, stepCountIs(policy.maxSteps)],
+      })
+      const messages = [...history,{role:'user' as const, content:prompt}]
+      let reply = await finish(agent.generate({ messages, abortSignal: settings.abortSignal }))
+      const rememberText = (steps:typeof reply.steps) => {
+        for (const step of steps) {
+          const call=gmTurn?.calls.find(c=>c.id===step.toolCalls[0]?.toolCallId)
+          if (call && step.text) call.text=step.text
+        }
+      }
+      rememberText(reply.steps)
+      if (policy.stopAfter === 'run_writer' && !stopped && reply.steps.length < policy.maxSteps) {
+        // A plain-text or empty reply can stop the SDK loop before its final required-tool step.
+        reply = await finish(generateText({
+          ...settings,
+          tools,
+          ...(!line && {activeTools:['run_writer']}),
+          toolChoice: line ? {type:'tool',toolName:'run_writer'} : 'required',
+          system: instructions,
+          messages:[...messages,...reply.response.messages,
+            {role:'user',content:'上一条回复没有交付演出。现在按本轮任务调用 run_writer，完成交付。'}],
+        }))
+        rememberText(reply.steps)
+      }
+      return reply
     }
+    const reply = toolTransport === 'text_compat' && specs.size
+      ? await runTextTools({
+          settings, instructions, prompt, history, declarations:declared, tools:specs, emit,
+          maxSteps: policy.maxSteps, stopAfter: policy.stopAfter,
+          execute: (name, input, assistant) => invoke(name, input, randomUUID(), settings.abortSignal, assistant),
+        })
+      : await runNative()
     if (policy.stopAfter && !stopped) throw missingDelivery()
+    if (gmTurn && reply.finishReason==='stop' && !stopped) gmTurn.text=reply.text
     if (policy.publishFinal && reply.finishReason === 'stop' && reply.text.length) {
       const format = policy.publishFinal === true ? 'text' : policy.publishFinal
       publicReplies.push(publicReply.parse({scope: 'agent', [format]: format === 'json' ? JSON.parse(reply.text) : reply.text}))
@@ -268,5 +336,5 @@ export async function runAgent<S>(
     if (!mutations.length) outcome = { ...outcome, result: reply.text }
   }
   signal.throwIfAborted()
-  return { floorId, mutations, presentations, publicReplies, outcome }
+  return { floorId, mutations, presentations, publicReplies, outcome, deferred, gmTurn }
 }

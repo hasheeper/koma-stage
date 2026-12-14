@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest'
-import {executionEvent, z} from '../packages/protocol/src/index'
+import {executionEvent, recapEpisode, z} from '../packages/protocol/src/index'
 import {groupZones} from '../packages/workbench/src/zones'
 import {makeTurns} from '../packages/workbench/src/stream'
 import {randomUUID} from 'node:crypto'
@@ -25,6 +25,7 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
     if(confirmFirst) {
       expect((await confirm()).receipt.floorId).toBeNull()
       expect(submit()).toBeUndefined()
+      expect(ledger.recentEpisodes('local')).toEqual([])
       expect(groups().main.map(t=>t.action)).toEqual(['whisper','openScene'])
     }
     release()
@@ -32,17 +33,27 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
     if(!confirmFirst) {
       pendingHead=submit()!.checkpointId
       expect(submit()!.presentation.recap).toBeUndefined()
+      expect(ledger.recentEpisodes('local')).toEqual([])
       expect((await confirm()).receipt.floorId).toBeNull()
     }
     const published = submit()!.presentation
+    const committed=ledger.recentEpisodes('local')
+    expect(committed).toHaveLength(2)
+    for (const {episodeId} of committed) {
+      expect(ledger.readEpisode('local',episodeId)).toMatchObject({
+        checkpointId:ledger.view('local').checkpointId,gmFloorId:submit()!.id,
+        startFloorId:expect.any(String),endFloorId:expect.any(String),
+      })
+    }
     expect(published.recap).toEqual({
       title:sceneProposal.title, overview:sceneProposal.overview,
-      episodes:[sceneProposal.episodes[0],{...sceneProposal.episodes[1],endTurn:3}],
+      episodes:[recapEpisode.parse(sceneProposal.episodes[0]),{...recapEpisode.parse(sceneProposal.episodes[1]),endTurn:3}],
     })
     expect(published.recapSource).toMatchObject({tool:'commit_scene_settlement',arguments:sceneProposal,
-      guard:{auditLog:['focusStar · 焦点未点亮'],settlement:{reinforce:['light']},episodes:[
-        {id:'cup',startTurn:1,endTurn:1},{id:'rain',startTurn:2,endTurn:3},
-      ]},
+      guard:{auditLog:['focusStar · 焦点未点亮'],settlement:{episodes:[
+        {sourceEpisodeId:'cup',startTurn:1,endTurn:1,reinforce:['light']},
+        {sourceEpisodeId:'rain',startTurn:2,endTurn:3,satellites:[{nodeId:'light'}]},
+      ]}},
     })
     const before=ledger.view('local')
     const browse=await issue('openSceneWeb')
@@ -57,7 +68,10 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
     if(!confirmFirst) {
       await issue('fork',{sourceCheckpointId:pendingHead})
       expect(submit()?.presentation.recap).toBeUndefined()
+      expect(ledger.recentEpisodes('local')).toEqual([])
       expect((await confirm()).receipt.floorId).toBeNull()
+      expect(ledger.recentEpisodes('local')).toHaveLength(2)
+      expect(ledger.readEpisode('local',committed[0].episodeId)).toBeUndefined()
       expect(submit()?.presentation.recap).toEqual(published.recap)
       expect(submit()?.presentation.recapSource).toEqual(published.recapSource)
       await issue('openSceneWeb')
@@ -114,6 +128,7 @@ it('resumes a pending settlement only on the latest mount after rapid reloads',a
     const restored=ledger.mount('local','after-settlement')
     expect(restored.view).toMatchObject({chamber:{phase:'settle',snapshots:[expect.any(Object)]}})
     expect(submissions()).toHaveLength(1)
+    expect(db.prepare('SELECT count(*) AS n FROM episodes').get()?.n).toBe(2)
   } finally {release();db.close()}
 })
 
@@ -131,6 +146,7 @@ it('keeps the published local recap when a pending GM settlement subsequently fa
       .find(row=>row.clientRequestId==='background/'+payload.decisionId)?.status).toBe('failed')
     expect(ledger.pendingError('local')).toBeUndefined()
     expect(ledger.history('local').filter(floor=>floor.presentation.recap)).toHaveLength(1)
+    expect(ledger.recentEpisodes('local')).toEqual([])
     expect(z.object({chamber:z.object({phase:z.string(),snapshots:z.array(z.unknown())})}).parse(ledger.view('local').view).chamber)
       .toMatchObject({phase:'settle',snapshots:[expect.any(Object)]})
   } finally {release();db.close()}

@@ -22,6 +22,8 @@ const raw =
   '<choices>[{"label":"再等一会","hint":"看水停下"}]</choices>'
 async function fixture(write: () => Promise<string>, options: {
   text?: string
+  zoneId?: string
+  toolTransport?: 'text_compat' | 'native'
   gm?: (args: Parameters<Parameters<typeof mockModels>[0]>[0], calls: number) => ReturnType<typeof response>
 } = {}) {
   const text = options.text ?? sentence
@@ -42,7 +44,8 @@ async function fixture(write: () => Promise<string>, options: {
       gmCalls++
       if (options.gm) return options.gm(args, gmCalls)
       expect(args.tools?.map((t) => t.name).sort()).toEqual([
-        'inspect_stars',
+        'activate_lore_entry', 'add_zone_note', 'advance_season', 'commit_scene_settlement',
+        'curate_scene_context', 'inspect_stars', 'inspect_state', 'read_episode', 'read_record',
         'recall_snapshots',
         'run_writer',
         'trace_links',
@@ -82,14 +85,16 @@ async function fixture(write: () => Promise<string>, options: {
     async (args) => {
       writerCalls++
       expect(args.tools?.length ?? 0).toBe(0)
+      expect(args.stopSequences).toBeUndefined()
       expect(JSON.stringify(args.prompt)).toContain(text)
-      expect(JSON.stringify(args.prompt)).not.toMatch(/叙事调度与状态协调原则|Lutie 场景与结算补充|tool-result|先查杯边的光/)
+      expect(JSON.stringify(args.prompt)).not.toMatch(/叙事调度与状态协调原则|Lutie 场景与结算补充|tool-result|先查杯边的光|<tool_call|<tool_result/)
       return response([{ type: 'text', text: await write() }])
     },
+    options.toolTransport,
   )
   const ledger = new Ledger(db, extension, info.release, models)
   // Seed an actual room choice checkpoint through the deterministic game API.
-  const entered = extension.apply(extension.initial(), 'enterScene', { room: 'dining' }).state
+  const entered = extension.apply(extension.initial(), 'enterScene', { room: 'dining' }, options.zoneId).state
   const opened = extension.apply(entered, 'openScene', {}, undefined, {
     brief: { focus: '光', relatedStars: ['光'], direction: '看看杯子', tone: '轻声' },
     beats: [
@@ -118,6 +123,146 @@ async function fixture(write: () => Promise<string>, options: {
     })
   return { view, ledger, reader, host, cmd, submit, calls: () => [gmCalls, writerCalls] }
 }
+
+const textWriter = '<tool_call name="run_writer">{"presetId":"continue","mode":"continue","decision":"continue","brief":null}'
+const textLookup = '<tool_call name="inspect_stars">{"names":["光"]}</tool_call>'
+const textReply = (text: string) => response([{ type: 'text', text }])
+
+it('文本工具隔离思考块，只执行和回写第一项，吞尾闭合后委派一次 Writer', async () => {
+  const lookup = '<tool_call name="inspect_stars">```json\n{"names":["光",],}\n```</tool_call>'
+  const original = '<think>' + textLookup + '</think><thinking>' + textWriter + '</tool_call></thinking>'
+    + lookup + textLookup + '忽略这一段'
+  const f = await fixture(async () => raw, {
+    toolTransport: 'text_compat',
+    gm(args, n) {
+      expect(args.tools).toBeUndefined()
+      expect(args.toolChoice).toBeUndefined()
+      expect(args.stopSequences).toEqual(['</tool_call>'])
+      expect(args.prompt[0].content).toContain('"name":"inspect_stars"')
+      expect(args.prompt[0].content).toContain('"required":["names"]')
+      if (n === 1) return textReply(original)
+      expect(args.prompt.map(m => m.role)).toEqual(['system','user','user','assistant','user'])
+      expect(args.prompt[3].content).toMatchObject([{type:'text', text:lookup}])
+      expect(args.prompt[4].content).toMatchObject([{type:'text', text:expect.stringMatching(/^<tool_result name="inspect_stars">.*光.*<\/tool_result>$/s)}])
+      return textReply(textWriter)
+    },
+  })
+  const { receipt } = await f.ledger.execute(f.cmd)
+  expect(f.calls()).toEqual([2, 1])
+  const events = f.ledger.journal.events(receipt.executionId)
+  expect(events.find(e => e.kind === 'model_response')?.data).toMatchObject({
+    toolTransport: 'text_compat', content: [{type:'text', text: original}],
+  })
+  expect(events.filter(e => e.kind === 'tool_call').map(e => e.data)).toMatchObject([
+    { name: 'inspect_stars', input: {names:['光']}, assistantText: lookup },
+    { name: 'run_writer', assistantText: textWriter + '</tool_call>' },
+  ])
+  expect((await f.ledger.execute(f.cmd)).receipt.replayed).toBe(true)
+  expect(f.calls()).toEqual([2, 1])
+  expect(f.ledger.history('test')).toHaveLength(1)
+})
+
+it.each([
+  ['JSON 截断', '<tool_call name="run_writer">{"mode":"continu'],
+  ['数组缺值', '<tool_call name="inspect_stars">{"names":[,]}</tool_call>'],
+  ['Zod 错误', '<tool_call name="run_writer">{"mode":"bad"}</tool_call>'],
+  ['未获准工具', '<tool_call name="advance_season">{}</tool_call>'],
+  ['未闭合思考', '<think>' + textWriter + '</tool_call>'],
+  ['空回', ''],
+])('文本工具遇到%s在同一轮内回灌一次后成功', async (_, invalid) => {
+  const f = await fixture(async () => raw, {
+    toolTransport: 'text_compat',
+    gm(args,n) {
+      if (n === 1) return textReply(invalid)
+      expect(args.prompt.at(-1)?.role).toBe('user')
+      expect(args.prompt.at(-1)?.content).toMatchObject([{text:expect.stringContaining('error="true"')}])
+      expect(JSON.stringify(args.prompt)).not.toContain('<think>')
+      return textReply(textWriter + '</tool_call>')
+    },
+  })
+  const { receipt } = await f.ledger.execute(f.cmd)
+  const events = f.ledger.journal.events(receipt.executionId)
+  expect(events.filter(e => e.kind === 'format_error')).toHaveLength(1)
+  expect(events.filter(e => e.kind === 'tool_call')).toHaveLength(1)
+  expect(f.calls()).toEqual([2, 1])
+})
+
+it('文本工具自修失败即退出，截断或非法参数不执行也不推进检查点', async () => {
+  const f = await fixture(async () => raw, {
+    toolTransport: 'text_compat',
+    gm: () => ({ ...textReply(textWriter), finishReason: {unified:'length',raw:'length'} }),
+  })
+  await expect(f.ledger.execute(f.cmd)).rejects.toThrow('截断')
+  expect(f.calls()).toEqual([2, 0])
+  expect(f.ledger.view('test').checkpointId).toBe(f.view.checkpointId)
+  expect(f.ledger.history('test')).toHaveLength(0)
+})
+
+it('吞尾的场记只写一次，后续参数自修保留已执行历史并在最后一步交付', async () => {
+  const note = '杯子里有“光,}”。'
+  const add = '<tool_call name="add_zone_note">' + JSON.stringify({ text: note })
+  const f = await fixture(async () => raw, {
+    zoneId: 'scene', toolTransport: 'text_compat',
+    gm(args, n) {
+      if (n === 1) return textReply(add)
+      expect(args.prompt[3].content).toMatchObject([{ text: add + '</tool_call>' }])
+      if (n === 2) return textReply(textLookup)
+      if (n === 3) return textReply('<tool_call name="run_writer">{}</tool_call>' + add + '</tool_call>')
+      expect(args.prompt.at(-1)?.content).toMatchObject([{ text: expect.stringMatching(/error="true".*立即调用 run_writer/s) }])
+      return textReply(textWriter)
+    },
+  })
+  const { receipt } = await f.ledger.execute(f.cmd)
+  const events = f.ledger.journal.events(receipt.executionId)
+  expect(events.filter(e => e.kind === 'tool_call').map(e => e.data)).toMatchObject([
+    { name: 'add_zone_note' }, { name: 'inspect_stars' }, { name: 'run_writer' },
+  ])
+  expect(f.ledger.readCheckpoint(receipt.checkpointId)).toMatchObject({
+    zone: { injections: [{ turn: 2, text: note }] },
+  })
+  expect(f.calls()).toEqual([4, 1])
+})
+
+it('停止文本工具回合后忽略迟到的交付，撤销未落盘的场记', async () => {
+  const f = await fixture(async () => raw, {
+    zoneId: 'scene', toolTransport: 'text_compat',
+    gm(_args, n) {
+      if (n === 1) return textReply('<tool_call name="add_zone_note">{"text":"光"}')
+      const [execution] = f.ledger.executions('test', f.view.branchId)
+      expect(f.ledger.cancel(f.view, execution.id)).toBe(true)
+      return textReply(textWriter)
+    },
+  })
+  await expect(f.ledger.execute(f.cmd)).rejects.toThrow()
+  expect(f.calls()).toEqual([2, 0])
+  expect(f.ledger.view('test').checkpointId).toBe(f.view.checkpointId)
+  expect(f.ledger.readCheckpoint(f.view.checkpointId)).toMatchObject({ zone: { injections: [] } })
+  expect(f.ledger.executions('test', f.view.branchId)[0].status).toBe('cancelled')
+})
+
+it('最后一步以用户尾锚限制终止工具，忽略限制时不能再执行查询', async () => {
+  const f = await fixture(async () => raw, {
+    toolTransport: 'text_compat',
+    gm(args,n) {
+      if (n === 4) expect(args.prompt.at(-1)?.content).toMatchObject([{text:expect.stringContaining('立即调用 run_writer')}])
+      return textReply(textLookup)
+    },
+  })
+  await expect(f.ledger.execute(f.cmd)).rejects.toThrow('最后一步必须调用 run_writer')
+  expect(f.calls()).toEqual([4, 0])
+  const [execution] = f.ledger.executions('test', f.view.branchId)
+  expect(execution.events.filter(e => e.kind === 'tool_call')).toHaveLength(3)
+})
+
+it('文本模式已执行的 Writer 失败交由异常恢复，禁止当成格式错误重放', async () => {
+  const f = await fixture(async () => { throw Error('writer failed') }, {
+    toolTransport: 'text_compat', gm: () => textReply(textWriter),
+  })
+  await expect(f.ledger.execute(f.cmd)).rejects.toThrow('writer failed')
+  expect(f.calls()).toEqual([1, 1])
+  expect(f.ledger.view('test').checkpointId).toBe(f.view.checkpointId)
+})
+
 it('自由回应由 GM 自选查星并委派纯 Writer，整轮多幕与同一检查点在刹车处提交', async () => {
   const f = await fixture(async () => raw)
   const res = await f.submit()
@@ -194,8 +339,8 @@ it('自由输入明确离场时，GM 空回后只补发一次必选工具，原�
       expect(JSON.stringify(args.prompt)).toContain('明确要求结束本场')
       if (calls === 1) return response([])
       expect(calls).toBe(2)
-      expect(args.toolChoice).toEqual({type:'required'})
-      expect(args.tools?.map(t=>t.name)).toEqual(['run_writer'])
+      expect(args.toolChoice).toEqual({type:'tool',toolName:'run_writer'})
+      expect(args.tools?.map(t=>t.name)).toContain('run_writer')
       return response([{type:'tool-call',toolCallId:'close',toolName:'run_writer',input:JSON.stringify({
         mode:'close',decision:'close',presetId:'close',brief:null,
       })}])

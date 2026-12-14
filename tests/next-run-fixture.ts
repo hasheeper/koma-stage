@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {join, resolve} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import type {Json} from '../packages/protocol/src'
+import {loadApp} from '../packages/server/src/app-package'
+import {database} from '../packages/server/src/database'
+import {Ledger} from '../packages/server/src/ledger'
+import {currentTask,mockModels,response} from '../packages/server/src/model-fixture.test-support'
+
+type Archive = {runIndex:number, coreIds:string[], stage:{title:string,stageId:string}, gmNote?:string}
+type Game = {
+  profile:{
+    researchFacts:string[], cabinet:{id:string,name:string,isMind:boolean,parentAnchors:string[]}[],
+    wildArchive:Archive[], canonArchive:Record<string,Archive[]>,
+  }
+  run:{
+    runIndex:number, slice:number, cycle:number, phase:string, inspiration:number,
+    history:{slice:number,changes:string[],room:string}[], snapshots:unknown[],
+    lastDecay?:{slice:number}, ending:Archive|null,
+    research:{eligible:string[],claimed:string[]},
+    cradle:{coreId:string,status:string,usedAnchors:string[],awakenedNodeId?:string}[],
+    turn?:{script:{id:string,beats:{text:string}[],close:{text:string}[]}},
+  }
+}
+
+export async function nextRunFixture() {
+  const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
+  const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
+  const {extension,info,inspector,samples}=await loadApp(root)
+  const db=database(':memory:')
+  let calls=0
+  const models=mockModels(async args=>{
+    calls++
+    const {event,context}=currentTask(args)
+    const ask=(toolName:string,input:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(input)}])
+    if(event.action==='finishSceneSeason') {
+      // Create a sealable mind through the final season's ordinary growth tools.
+      if(context.本季.增量.切面!==42 || context.本季.摇篮.length) return ask('advance_season',{})
+      return ask('advance_season',{
+        satellites:[{host:'water',name:'回声',p:0,k:0,m:15}],
+        promote:[{satellite:{name:'回声',host:'water'},p:0,k:0,m:40}],
+        links:[{from:'回声',to:'light',bridgeZh:'回光',points:{p:0,k:0,m:20}}],
+      })
+    }
+    if(event.action==='commit_scene_settlement') {
+      const {gmNote}=samples.gm.commit_scene_settlement.input as {gmNote:string}
+      if(context.场景.意向) return ask(event.action,{gmNote})
+      return ask(event.action,{title:'观察窗',gmNote,focusStar:'water',
+        episodes:[{id:'one',title:'窗边',startTurn:1,endTurn:context.本场.总轮数,summary:'窗边',deltas:[]}]})
+    }
+    return ask('run_writer',samples.gm.openScene.input)
+  },async args=>{
+    calls++
+    const close=JSON.stringify(args.prompt).includes('本轮指定 close')
+    const text=close ? samples.writer.close : '<beat speaker="lutie">窗边。</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>'
+    return response([{type:'text',text}])
+  })
+  const ledger=new Ledger(db,extension,info.release,models)
+  const view=()=>ledger.view('local')
+  const game=()=> (ledger.readCheckpoint(view().checkpointId) as {game:Game}).game
+  const run=()=>game().run
+  function issue(action:string,payload:Json={}) {
+    const head=view()
+    return ledger.execute({...head,action,payload,expectedCheckpointId:head.checkpointId,clientRequestId:randomUUID()})
+  }
+  async function closeScene(finale=false) {
+    const close=await issue('respondScene',{pick:{kind:'close'}})
+    await issue('completeScene',{decisionId:close.receipt.clientRequestId})
+    const expected=finale?'summary':'settle'
+    for(let i=0;i<100 && run().phase!==expected;i++) {
+      if(ledger.pendingError('local')) throw Error('settlement failed at slice '+run().slice)
+      await delay(10)
+    }
+    assert.equal(run().phase,expected)
+  }
+  async function season(slice:number) {
+    const before=run()
+    assert.equal(before.phase,'brief')
+    assert.equal(before.slice,slice)
+    const first=before.runIndex===1
+    if(first && slice===9) await issue('selectAir',{air:'tide'})
+    if(first && slice===11) await issue('selectAir',{air:'still'})
+    if(first && (slice===5 || slice===10)) {
+      await issue('departOuting',{dest:'shoal',mode:'carry'})
+      await issue('chooseOuting',{pick:0})
+      await issue('completeOuting')
+    } else {
+      const reunion=before.cradle.find(slot=>slot.status==='ready_to_awaken')
+      const room=first && (slice===6 || slice===7)?'dining':first && slice===9?'support':'pool'
+      await issue('enterScene',reunion ? {coreId:reunion.coreId}:{room})
+      await issue('openScene')
+      await closeScene()
+    }
+    const settled=run()
+    assert.equal(settled.history.length,slice-4)
+    assert.equal(settled.snapshots.length,slice-4)
+    if(slice>=33) assert.equal(settled.lastDecay?.slice,slice)
+    await issue('openSceneWeb')
+    await issue('finishSceneSeason')
+    assert.deepEqual(run().lastDecay,settled.lastDecay)
+    return settled
+  }
+  return {db,ledger,info,inspector,root,surfaceRoot,issue,view,game,run,season,closeScene,calls:()=>calls}
+}

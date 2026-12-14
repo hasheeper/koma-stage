@@ -22,6 +22,9 @@ import {
   type errorCode,
 } from '@koma/protocol'
 import { branchName, canonical, hash, transaction } from './database'
+import { Compactor } from './compaction'
+import { workingMemory } from './working-memory'
+import { blame, publishChanges, readEpisode, recentEpisodes, runPath } from './causality'
 type Code = z.infer<typeof errorCode>
 export class Rejected extends Error {
   constructor(readonly code: Code, readonly executionId?: string, cause?: unknown) {
@@ -120,6 +123,7 @@ export class Ledger<S> {
     return () => this.observers.delete(notify)
   }
   readonly journal:Journal
+  private readonly compactor:Compactor<S>
   constructor(
     readonly db: DatabaseSync,
     readonly extension: KomaApp<S> & Pick<InspectorStyle, 'stream'> & Partial<Pick<InspectorStyle, 'actions'>>,
@@ -128,7 +132,17 @@ export class Ledger<S> {
     readonly demo=false,
     readonly settings?: ModelSettings,
     journal?: Journal,
-  ) { this.journal=journal ?? new Journal(db) }
+  ) {
+    this.journal=journal ?? new Journal(db)
+    this.compactor=new Compactor(db,extension,id=>this.readCheckpoint(id),(id,data)=>{
+      const first=this.statement(`SELECT e.sessionId,e.branchId,e.clientRequestId,v.mountId,v.mountEpoch
+        FROM executions e JOIN execution_events v ON v.executionId=e.id WHERE e.id=? AND v.seq=1`).get(id)
+      if (!first) return
+      const scope={sessionId:String(first.sessionId),branchId:String(first.branchId),clientRequestId:String(first.clientRequestId),
+        mountId:String(first.mountId),mountEpoch:Number(first.mountEpoch)}
+      this.journal.publish(this.journal.append(scope,id,'compaction',data))
+    })
+  }
   private readonly statements = new Map<string, StatementSync>()
   private statement(sql: string) {
     let stmt = this.statements.get(sql)
@@ -159,6 +173,7 @@ export class Ledger<S> {
     this.statement(
       'INSERT INTO checkpoints(id,sessionId,parent,runStart,stateJson,stateHash,label) VALUES(?,?,?,?,?,?,?)',
     ).run(id, sessionId, parent, runStart ?? id, bytes, hash(bytes), label)
+    if (!runStart) this.compactor.seed(id,this.readCheckpoint(id))
     return id
   }
   readCheckpoint(id: string): S {
@@ -366,6 +381,9 @@ export class Ledger<S> {
       SELECT id,label,parent FROM lineage ORDER BY depth`,
     ).all(head)
   }
+  private inCurrentRun(head: string, checkpointId: string) {
+    return !!this.statement(`${runPath} SELECT 1 FROM lineage WHERE id=?`).get(head,checkpointId)
+  }
   private canRestore(checkpointId:string) {
     try { this.readCheckpoint(checkpointId); return true } catch { return false }
   }
@@ -380,12 +398,21 @@ export class Ledger<S> {
   private admits(action:string) {
     return this.extension.stream?.actions.includes(action) ?? true
   }
+  recentEpisodes(sessionId:string) {
+    return recentEpisodes(this.db,this.session(sessionId).checkpointId)
+  }
+  readEpisode(sessionId:string, episodeId:string) {
+    return readEpisode(this.db,this.session(sessionId).checkpointId,episodeId)
+  }
+  blame(sessionId:string, path:string) {
+    return blame(this.db,this.session(sessionId).checkpointId,path)
+  }
   // If the GM submitted first, item recognitions must still name its real narrative floor.
   private joinedFloor(head:string,action:string,payload:Json) {
     const join=this.extension.stream?.settlement
     if(action!==join?.confirm || !payload || typeof payload!=='object' || Array.isArray(payload) || typeof payload.decisionId!=='string') return
-    const row=this.statement(`WITH RECURSIVE path(id,depth) AS (SELECT ?,0 UNION ALL SELECT parent,depth+1 FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
-      SELECT f.id FROM floors f JOIN path ON path.id=f.checkpointId WHERE f.action=? AND json_extract(f.input,'$.decisionId')=? ORDER BY path.depth LIMIT 1`).get(head,join.submit,payload.decisionId)
+    const row=this.statement(`${runPath}
+      SELECT f.id FROM floors f JOIN lineage l ON l.id=f.checkpointId WHERE f.action=? AND json_extract(f.input,'$.decisionId')=? ORDER BY l.depth LIMIT 1`).get(head,join.submit,payload.decisionId)
     return row && String(row.id)
   }
   history(sessionId: string) {
@@ -407,7 +434,9 @@ export class Ledger<S> {
           AND json_type(e.receipt,'$.result.settlementFloorId')='text'`).all(session.checkpointId,sessionId,join.confirm)
       for (const row of rows) updates.set(String(row.target),JSON.parse(String(row.recap ?? 'null')))
     }
-    return this.lineage(session.checkpointId).flatMap((p) => {
+    const path=this.lineage(session.checkpointId)
+    const visible=new Set(path.map(c=>c.id))
+    return path.flatMap((p) => {
       const row = get.get(p.id)
       if (!row) return []
       const action = String(row.action)
@@ -443,7 +472,8 @@ export class Ledger<S> {
       }
       const outputs: PublicReply[] = []
       const pages: WriterPage[] = []
-      const evidence: Json = row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId))
+      const evidence: Json = row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId)
+        .filter(event=>event.kind!=='compaction' || visible.has(String(record(event.data)?.coveredThroughCheckpointId))))
       const recapSource = recap && recapTool ? recapEvidence(evidence,recapTool) : undefined
       for (const item of stored.turns ?? []) {
         if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'value')) continue
@@ -685,20 +715,22 @@ export class Ledger<S> {
     const id = n?.joinedActions?.includes(c.action) && c.payload && typeof c.payload==='object' &&
       !Array.isArray(c.payload) && typeof c.payload.decisionId==='string' ? c.payload.decisionId : undefined
     const join = id ? (s:S)=> n?.decision?.(s)===id : undefined
-    if (head!==c.expectedCheckpointId && (!join || !this.lineage(head).some(p=>p.id===c.expectedCheckpointId) ||
+    if (head!==c.expectedCheckpointId && (!join || !this.inCurrentRun(head,c.expectedCheckpointId) ||
       !join(this.readCheckpoint(head)) || !join(this.readCheckpoint(c.expectedCheckpointId)))) return reject('HEAD_STALE')
     const state=this.readCheckpoint(head)
     const event={action:c.action,payload:c.payload,clientRequestId:c.clientRequestId}
     const policy=n?.dispatch(state,event) ?? {lane:'reducer' as const}
     this.journal.event(ticket,'dispatch',wire(policy))
-    if (policy.lane==='reducer') return this.commit(ticket,join)
+    if (policy.lane==='reducer') return this.commit(ticket,join,undefined,undefined,models)
     if (!models && !(this.demo && policy.lane==='direct_writer')) return reject('UNAVAILABLE')
     {
+      const line=policy.lane==='agent' && n?.stateVfs && models
+        ? await this.compactor.prepare(head,ticket.executionId,models,controller.signal) : undefined
       const staged=await runAgent(this.extension,state,event,policy,models,controller.signal,
-        (kind,data)=>this.journal.event(ticket,kind,data))
+        (kind,data)=>this.journal.event(ticket,kind,data),n?.stateVfs ? workingMemory(this.db,head,n,event) : undefined,line)
       const persist=()=>{
         controller.signal.throwIfAborted()
-        return this.commit(ticket,join,staged,head)
+        return this.commit(ticket,join,staged,head,models)
       }
       return background ? await this.queue.run(c.sessionId+'/'+c.branchId,persist) : persist()
     }
@@ -709,7 +741,7 @@ export class Ledger<S> {
     this.current(c)
     return this.start(c,false,(s)=>!!decisionId && readDecision(s)===decisionId)
   }
-  private commit(ticket:Ticket, mayFollow?: (state:S)=>boolean, staged?:Staged<S>, sourceHead?:string) {
+  private commit(ticket:Ticket, mayFollow?: (state:S)=>boolean, staged?:Staged<S>, sourceHead?:string, models?:ModelAccess) {
     const c=ticket.command
     const result = transaction(this.db, () => {
       const current = this.current(c)
@@ -719,7 +751,7 @@ export class Ledger<S> {
         if (!mayFollow(state)) return reject('HEAD_STALE')
         if (
           head !== c.expectedCheckpointId &&
-          (!this.lineage(head).some((p) => p.id === c.expectedCheckpointId) ||
+          (!this.inCurrentRun(head,c.expectedCheckpointId) ||
             !mayFollow(this.readCheckpoint(c.expectedCheckpointId)))
         )
           return reject('HEAD_STALE')
@@ -729,7 +761,7 @@ export class Ledger<S> {
       const reservedFloor = !control && admitted && this.extension.floorActions?.includes(c.action) ? randomUUID() : undefined
       const sourceFloor=reservedFloor ?? this.joinedFloor(head,c.action,c.payload)
       let outcome = control ? null : staged?.outcome ?? this.extension.apply(state,c.action,c.payload,sourceFloor,undefined,c.clientRequestId)
-      if (staged && sourceHead!==head) {
+      if (staged && (staged.deferred || sourceHead!==head)) {
         let rebased=state
         for(const mutation of staged.mutations) {
           outcome=reduceMutation(this.extension,rebased,mutation,c,staged.floorId)
@@ -754,6 +786,8 @@ export class Ledger<S> {
           checkpointId = String(target.head)
         } else if (outcome?.kind === 'reset') {
           checkpointId = this.saveCheckpoint(c.sessionId,null,null,outcome.state,'起始观测')
+          const read = this.extension.agent?.stateVfs
+          if (read) publishChanges(this.db,read,state,{...outcome,runStart:true},checkpointId,executionId)
           branchId = this.createBranch(c.sessionId,checkpointId)
         } else {
           const start = this.statement('SELECT runStart FROM checkpoints WHERE id=?').get(head)!
@@ -782,6 +816,14 @@ export class Ledger<S> {
               JSON.stringify({display:{label:c.action,...outcome.display,...ticket.player},result:outcome.result,
                 ...(staged?.presentations.length && {turns:staged.presentations})}),executionId)
         }
+        const read = this.extension.agent?.stateVfs
+        if (read) publishChanges(this.db,read,state,outcome,checkpointId,executionId,floorId ?? sourceFloor)
+        if (staged?.gmTurn && !outcome.runStart)
+          this.statement('INSERT INTO gm_turns VALUES(?,?)').run(checkpointId,JSON.stringify(staged.gmTurn))
+        if (read && outcome.sceneJoined) {
+          const target=sourceFloor && this.statement('SELECT executionId FROM floors WHERE id=?').get(sourceFloor)
+          this.statement('INSERT INTO gm_joins VALUES(?,?)').run(checkpointId,target ? target.executionId : executionId)
+        }
         if (
           this.statement('UPDATE branches SET head=?,updatedAt=? WHERE id=? AND sessionId=? AND head=?').run(
             checkpointId, Date.now(),
@@ -804,9 +846,11 @@ export class Ledger<S> {
         ...(staged?.publicReplies.length && {publicReplies: staged.publicReplies}),
       }
       const event=this.journal.finish(ticket,'done',wire(receipt),receipt)
-      return {receipt,snapshot:this.view(c.sessionId),event}
+      return {receipt,snapshot:this.view(c.sessionId),event,joined:outcome?.sceneJoined}
     })
     this.journal.publish(result.event)
+    if (result.joined && models && this.extension.agent?.stateVfs)
+      void this.compactor.afterJoin(result.receipt.checkpointId,models).catch(error=>console.error('调度压缩失败',error))
     for (const notify of this.observers) {
       try { notify(result.snapshot,result.receipt) } catch (error) { console.error('视图订阅推送失败',error) }
     }

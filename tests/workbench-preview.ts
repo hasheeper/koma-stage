@@ -6,7 +6,7 @@ import { z, type Json } from '../packages/protocol/src/index'
 import { loadApp } from '../packages/server/src/app-package'
 import { database } from '../packages/server/src/database'
 import { Ledger } from '../packages/server/src/ledger'
-import { mockModels, response } from '../packages/server/src/model-fixture.test-support'
+import { currentTask, mockModels, response } from '../packages/server/src/model-fixture.test-support'
 import { serveStage } from '../packages/server/src/site'
 
 const surfaceRoot = resolve(process.env.LUTIE_ROOT ?? '../project-lutie'),
@@ -21,15 +21,13 @@ const ask = (name: string, input: unknown) =>
 const models = mockModels(
   async (args) => {
     if (!seed) await pause(800, undefined, { signal: args.abortSignal })
-    if (args.tools?.some((t) => t.name === 'advance_season'))
+    const {event}=currentTask(args)
+    if (event.action==='finishSceneSeason')
       return ask('advance_season', { nextSeasonMemo: '那只浅杯还放在餐桌边。' })
-    if (args.tools?.some((t) => t.name === 'commit_scene_settlement'))
+    if (event.action==='commit_scene_settlement')
       return ask('commit_scene_settlement', { focusStar:'光', title:'杯底的亮纹', gmNote:'露缇用手护住了杯底的亮纹。',
         episodes:[{id:'cup',title:'餐桌旁',startTurn:1,endTurn:2,summary:'露缇用手护住了杯底的亮纹。',deltas:[]}] })
-    if (!args.prompt.some((m) => m.role === 'tool')) return ask('inspect_stars', { names: ['光', '水'] })
-    const user = args.prompt.find((m) => m.role === 'user')
-    const payload = user?.content.find((part) => part.type === 'text')
-    const event = JSON.parse(payload?.type === 'text' ? payload.text : '{}').event
+    if (args.prompt.at(-1)?.role==='user') return ask('inspect_stars', { names: ['光', '水'] })
     const mode =
       event?.action === 'openScene'
         ? 'opening'

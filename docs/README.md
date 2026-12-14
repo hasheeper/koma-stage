@@ -9,6 +9,7 @@
 | **最高设计宪章**：不可能三角、双串行、单激活小酒馆子区、休止建议权、事后赋权分幕与六条红线 | [设计哲学与交互宪章（v1.0 定稿）](design-philosophy.md) |
 | **引擎与协议总纲**：三车道主代理、八表 SQLite 账本、原生 `sequence[]` 预设编译、多世界书挂载、双轨管道、全局模型中心与启动器契约 | [立项与核心架构总纲（v2.1 · 0.5.7 基线）](architecture.md) |
 | **工作台前端规范**：蓝宝石背透题眼、全视口零缩放、RP/ASK 视觉色板、StageDeck 多世界书树、忠于原文翻面与五项否决条件 | [工作台与 Agent 界面规范（v0.9）](workbench-ui-spec.md) |
+| **微内核演进规格（RFC 定稿）**：State VFS 单一管线、逐幕顺序结算与双向因果账本、三态生命周期、三级 LOD、Zone Lens、双水位 Compaction 与 `text_compat` 双模工具传输 | [统一变量、因果记忆与双向调焦微内核（RFC 定稿）](memory-microkernel-rfc.md) |
 
 ## 标杆作品与历史归档
 
