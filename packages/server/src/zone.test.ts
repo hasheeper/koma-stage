@@ -41,6 +41,19 @@ it('publishes the adopted Writer draft, all beats, turn-local deck and trace-bac
   expect(ledger.view('local').activeZone?.zoneTurn).toBe(2)
 })
 
+it('serves checkpoint data only on the matching inspector mount without moving the head',async()=>{
+  const {ledger,info,first,second}=await fixture()
+  const read=(enabled:boolean,session='local')=>api(ledger,info,'/surface',session,enabled).request('/api/inspection/state',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(first.snapshot),
+  })
+  const response=await read(true)
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+  expect(await response.json()).toMatchObject({checkpointId:first.snapshot.checkpointId,state:{zone:{zoneTurn:1}}})
+  expect((await read(false)).status).toBe(409)
+  expect((await read(true,'other')).status).toBe(409)
+  expect(ledger.view('local')).toEqual(second.snapshot)
+})
+
 it('restores the active scene at the inherited checkpoint and isolates its injections, turns and closure',async()=>{
   const {ledger,issue,first,second,db}=await fixture()
   const snapshotBytes=()=>db.prepare('SELECT stateJson,stateHash FROM checkpoints WHERE id=?').get(first.receipt.checkpointId)

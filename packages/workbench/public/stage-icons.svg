@@ -17,6 +17,7 @@
         </g></symbol>
 <symbol id="i-chevron" viewBox="0 0 24 24"><path vector-effect="non-scaling-stroke" d="m9.5 6 6 6-6 6" /></symbol>
 <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path vector-effect="non-scaling-stroke" d="M7 17 17 7M8 7h9v9" /></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path vector-effect="non-scaling-stroke" d="M9 7H7a5 5 0 0 0 0 10h2m6 0h2a5 5 0 1 0 0-10h-2M8.5 12h7"/></symbol>
 <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="4.5" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="19.5" cy="12" r="1.65"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path vector-effect="non-scaling-stroke" d="m5.5 12.5 4.2 4.2 8.8-9.4" /></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><g transform="translate(12 12) scale(1.071) translate(-12.00 -12.00)"><path vector-effect="non-scaling-stroke" d="M6.5 6.5l11 11m0-11-11 11" /></g></symbol>

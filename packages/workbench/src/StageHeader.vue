@@ -67,8 +67,8 @@ function choose(close: CloseMenu, action: () => void) {
             <AppIcon name="i-more" /></button
         ></template>
         <template #default="{ close }">
-          <button v-if="hasDeck" class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
-            <AppIcon name="i-layers"/><span>本场装配台</span>
+          <button class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
+            <AppIcon name="i-layers"/><span>{{ hasDeck ? '本场装配台' : '变量与记忆' }}</span>
           </button>
           <button v-if="manageModels" class="menu-item" role="menuitem" @click="choose(close, () => emit('settings'))"><AppIcon name="i-model"/>模型与供应商</button>
           <button

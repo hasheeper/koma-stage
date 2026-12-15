@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { AgentExtension, EpisodeMemory, Json, MutationSource, Outcome } from '@koma/protocol'
 import { canonical } from './database'
 import { wire } from './models'
@@ -12,7 +12,7 @@ export const runPath = `WITH RECURSIVE lineage(id,parent,start,depth) AS (
   WHERE l.id<>l.start
 )`
 
-type Episode = EpisodeMemory & {
+export type Episode = Omit<EpisodeMemory,'reasons'> & {
   checkpointId: string
   sourceEpisodeId: string
   zoneId: string
@@ -24,7 +24,7 @@ type Episode = EpisodeMemory & {
   title: string
   summary: string
 }
-type Change = {
+export type Change = {
   checkpointId: string
   ordinal: number
   source: MutationSource
@@ -40,12 +40,32 @@ export function recentEpisodes(db: DatabaseSync, head: string) {
     ORDER BY l.depth,e.startTurn DESC LIMIT 2`).all(head).reverse() as Pick<EpisodeMemory,'episodeId'|'digest'|'quote'>[]
 }
 
+function parseChanges(rows: Record<string, SQLOutputValue>[]) {
+  return rows.map(row => ({ ...row, payload: JSON.parse(String(row.payload)) }) as Change)
+}
+
+export function inspectMemories(db: DatabaseSync, head: string) {
+  const episodes = db.prepare(`${runPath}
+    SELECT e.* FROM episodes e JOIN lineage l ON l.id=e.checkpointId
+    ORDER BY l.depth,e.startTurn DESC`).all(head) as Episode[]
+  const mutations = parseChanges(db.prepare(`${runPath}
+    SELECT m.* FROM episode_mutations m JOIN lineage l ON l.id=m.checkpointId
+    JOIN episodes e ON e.episodeId=m.sourceId AND e.checkpointId=m.checkpointId
+    WHERE m.source='episode' ORDER BY l.depth,m.ordinal`).all(head))
+  return {episodes, mutations}
+}
+
+export function sceneChanges(db: DatabaseSync, checkpointId: string) {
+  return parseChanges(db.prepare(`SELECT * FROM episode_mutations
+    WHERE checkpointId=? AND source='scene' ORDER BY ordinal`).all(checkpointId))
+}
+
 function changes(db: DatabaseSync, head: string, filter: 'episode' | 'path', value: string) {
   const where = filter === 'episode' ? "m.source='episode' AND m.sourceId=?" : 'm.path=?'
   const rows = db.prepare(`${runPath}
     SELECT m.* FROM episode_mutations m JOIN lineage l ON l.id=m.checkpointId
     WHERE ${where} ORDER BY l.depth DESC,m.ordinal`).all(head, value)
-  return rows.map(row => ({ ...row, payload: JSON.parse(String(row.payload)) }) as Change)
+  return parseChanges(rows)
 }
 
 export function blame(db: DatabaseSync, head: string, path: string) {

@@ -24,7 +24,8 @@ import {
 import { branchName, canonical, hash, transaction } from './database'
 import { Compactor } from './compaction'
 import { workingMemory } from './working-memory'
-import { blame, publishChanges, readEpisode, recentEpisodes, runPath } from './causality'
+import { blame, inspectMemories, publishChanges, readEpisode, recentEpisodes, runPath, sceneChanges } from './causality'
+import { stateReferences } from './state-references'
 type Code = z.infer<typeof errorCode>
 export class Rejected extends Error {
   constructor(readonly code: Code, readonly executionId?: string, cause?: unknown) {
@@ -376,9 +377,9 @@ export class Ledger<S> {
   }
   private lineage(head: string) {
     return this.statement(
-      `WITH RECURSIVE lineage(id,label,parent,depth) AS
-      (SELECT id,label,parent,0 FROM checkpoints WHERE id=? UNION ALL SELECT c.id,c.label,c.parent,l.depth+1 FROM checkpoints c JOIN lineage l ON c.id=l.parent)
-      SELECT id,label,parent FROM lineage ORDER BY depth`,
+      `WITH RECURSIVE lineage(id,label,parent,runStart,depth) AS
+      (SELECT id,label,parent,runStart,0 FROM checkpoints WHERE id=? UNION ALL SELECT c.id,c.label,c.parent,c.runStart,l.depth+1 FROM checkpoints c JOIN lineage l ON c.id=l.parent)
+      SELECT id,label,parent,runStart FROM lineage ORDER BY depth`,
     ).all(head)
   }
   private inCurrentRun(head: string, checkpointId: string) {
@@ -403,6 +404,34 @@ export class Ledger<S> {
   }
   readEpisode(sessionId:string, episodeId:string) {
     return readEpisode(this.db,this.session(sessionId).checkpointId,episodeId)
+  }
+  private inspectionPoint(scope: Identity, checkpointId: string) {
+    const path = this.lineage(this.current(scope).checkpointId)
+    const point = path.find(row => row.id === checkpointId)
+    if (!point) return reject('INVALID_ACTION')
+    return {path, point}
+  }
+  inspectRun(scope: Identity, checkpointId: string) {
+    const {path, point} = this.inspectionPoint(scope, checkpointId)
+    const checkpoints = path.filter(row => row.runStart === point.runStart)
+      .map(row => ({id:String(row.id), label:String(row.label)}))
+    return {checkpoints, ...inspectMemories(this.db, checkpoints[0].id)}
+  }
+  inspectState(scope: Identity, checkpointId: string) {
+    const {point} = this.inspectionPoint(scope, checkpointId)
+    const read = (id: string) => {
+      const state = this.readCheckpoint(id)
+      const refs = stateReferences(state, this.extension.agent?.stateVfs?.(state))
+      return {state:wire(state), refs}
+    }
+    const previous = point.id === point.runStart ? null : read(String(point.parent))
+    return {checkpointId, ...read(checkpointId), previous, scene:sceneChanges(this.db,checkpointId)}
+  }
+  inspectTurns(scope: Identity, checkpointId: string, episodeId: string) {
+    this.inspectionPoint(scope, checkpointId)
+    const episode = readEpisode(this.db, checkpointId, episodeId)
+    if (!episode || episode.checkpointId !== checkpointId) return reject('INVALID_ACTION')
+    return episode.turns
   }
   blame(sessionId:string, path:string) {
     return blame(this.db,this.session(sessionId).checkpointId,path)

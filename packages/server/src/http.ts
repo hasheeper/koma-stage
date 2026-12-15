@@ -12,6 +12,13 @@ const named=z.object({name:z.string().trim().min(1).max(64)})
 const slotChange=folioRequest.pick({slot:true,version:true,note:true,expectedCheckpointId:true})
   .extend({operation:z.enum(['save','note','delete'])})
 const lookupBody = identity.extend({ sourceBranchId: z.string(), clientRequestId: z.string() })
+const inspectionBody = identity.extend({ checkpointId: z.string().min(1) })
+const turnsBody = inspectionBody.extend({episodeId:z.string().min(1)})
+export type { Episode, Change } from './causality'
+export type { StateReference } from './state-references'
+export type RunInspection = ReturnType<Ledger<unknown>['inspectRun']>
+export type StateInspection = ReturnType<Ledger<unknown>['inspectState']>
+export type EpisodeTurns = ReturnType<Ledger<unknown>['inspectTurns']>
 const replayBody = identity.extend({expectedCheckpointId:z.string(),clientRequestId:z.uuid(),operation:z.enum(['retry','reroll'])})
 export function settingsApi(center?:import('./model-settings').ModelSettings) {
   function settings() {
@@ -49,6 +56,12 @@ export function api<S>(
   loadRecapRules?:()=>Promise<unknown>,
 ) {
   const session=(c:Context)=>c.req.header('x-stage-session') ?? c.req.query('session') ?? defaultSessionId
+  function inspect<T extends Identity>(input:T, c:Context) {
+    c.header('Cache-Control','no-store')
+    if (!inspector || input.sessionId !== session(c)) throw new Rejected('INVALID_ACTION')
+    return input
+  }
+  const point = validator('json',(raw,c)=>inspect(inspectionBody.parse(raw),c))
   const subscribers = new Set<(s: Snapshot, receipt?: Receipt) => void>()
   const publish = (s: Snapshot, r?: Receipt) => {
     for (const fn of subscribers) fn(s, r)
@@ -64,6 +77,18 @@ export function api<S>(
   })
   return app
     .route('/',settingsApi(inspector ? ledger.settings : undefined))
+    .post('/api/inspection/run',point,c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.inspectRun(input,input.checkpointId))
+    })
+    .post('/api/inspection/state',point,c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.inspectState(input,input.checkpointId))
+    })
+    .post('/api/inspection/turns',validator('json',(raw,c)=>inspect(turnsBody.parse(raw),c)),c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.inspectTurns(input,input.checkpointId,input.episodeId))
+    })
     .get('/api/sessions',c=>c.json({sessions:ledger.directory(),slots:ledger.extension.saveSlots ?? []}))
     .post('/api/sessions',validator('json',v=>named.extend({clientRequestId:z.uuid()}).parse(v)),c=>{
       const {clientRequestId,name}=c.req.valid('json')

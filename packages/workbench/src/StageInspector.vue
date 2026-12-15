@@ -51,11 +51,12 @@ const inZone = computed(()=>selectedZone.value ? grouped.value.zones.get(selecte
 type Sheet = {kind:'deck'; round?:number; notes:boolean} | {kind:'detail'; turn:string; face:'raw'|'context'}
 const sheet = ref<Sheet>()
 const sheetBack = ref<HTMLButtonElement>()
+const deck = ref<InstanceType<typeof StageDeck>>()
 const sheetTurn = computed(()=>{
   const view=sheet.value
   return view?.kind==='detail' ? turns.value.find(t=>t.id===view.turn) : undefined
 })
-const pageTitle = computed(()=>sheet.value?.kind==='deck' ? '本场装配台' : sheetTurn.value?.zone ? '第 '+sheetTurn.value.zone.zoneTurn+' 轮详情' : sheetTurn.value?.label)
+const pageTitle = computed(()=>sheet.value?.kind==='deck' ? (inZone.value ? '本场装配台' : '变量与记忆') : sheetTurn.value?.zone ? '第 '+sheetTurn.value.zone.zoneTurn+' 轮详情' : sheetTurn.value?.label)
 let returnTo:HTMLElement | undefined
 async function openSheet(next:Sheet) {
   returnTo=document.activeElement instanceof HTMLElement ? document.activeElement : undefined
@@ -64,6 +65,7 @@ async function openSheet(next:Sheet) {
   sheetBack.value?.focus({preventScroll:true})
 }
 async function closeSheet() {
+  if (deck.value?.back()) return
   sheet.value=undefined
   await nextTick()
   if (returnTo?.isConnected) returnTo.focus({preventScroll:true})
@@ -165,7 +167,8 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
     </StageHeader>
     <template v-if="sheet && !editing">
       <header class="sheet-head"><button ref="sheetBack" class="icon-action" :aria-label="'返回'+(inZone?.ref.title ?? '主区')" :data-tip="'返回'+(inZone?.ref.title ?? '主区')" @click="closeSheet"><AppIcon name="i-back"/></button><strong>{{ pageTitle }}</strong><button class="icon-action" aria-label="收起工作台" data-tip="收起工作台" @click="emit('close')"><AppIcon name="i-close"/></button></header>
-      <StageDeck v-if="sheet.kind==='deck' && inZone" :zone="inZone" :presets="config.vocabulary.presets" :initial-round="sheet.round" :notes="sheet.notes" @debug="audit"/>
+      <StageDeck v-if="sheet.kind==='deck'" ref="deck" :zone="inZone" :zones="grouped.zones" :current="current"
+        :presets="config.vocabulary.presets" :initial-round="sheet.round" :notes="sheet.notes" @debug="audit"/>
       <StageTurnDetails v-else-if="sheet.kind==='detail' && sheetTurn" :key="sheetTurn.id" :turn="sheetTurn" :initial="sheet.face"/>
     </template>
     <StageStream ref="stream"

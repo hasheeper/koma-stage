@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import {ref} from 'vue'
+import {onMounted,ref} from 'vue'
+import type {LoreMatch} from './inspection'
 import type {LoreEntry} from '@koma/protocol'
 import {client} from './surface'
 import AppIcon from './AppIcon.vue'
 import {textMeasure} from './text-measure'
 import type {LoreFolder} from './lore-tree'
 
-const props=defineProps<{folder:LoreFolder; all:boolean; bookId:string; roles:Map<string,string[]>; revision?:string}>()
+const props=defineProps<{folder:LoreFolder; all:boolean; bookId:string; roles:Map<string,string[]>; revision?:string; match?:LoreMatch}>()
 const openFolders=ref(new Map<string,boolean>())
-const openNotes=ref(new Set<string>())
+const openNotes=ref(new Set(props.match ? [props.match.entryId] : []))
+const highlights=ref<HTMLElement[]>([])
+onMounted(()=>highlights.value[0]?.scrollIntoView({block:'center'}))
 const notes=ref(new Map<string,{state:'loading'|'error'|'ready';text:string}>())
 const labels={constant:'常驻',conditional:'条件触发',gm:'导演点亮'}
 function triggerText(entry:LoreEntry) {
@@ -42,7 +45,7 @@ function role(entry:LoreEntry) {
       <button class="folder-row" :aria-expanded="expanded(child)" @click="openFolders.set(child.name,!expanded(child))">
         <AppIcon name="i-chevron" class="chevron" :class="{on:expanded(child)}"/><span>{{ child.name }}</span><i v-if="all && child.active && openFolders.get(child.name)===false" class="folder-dot" aria-label="含本轮激活词条"/>
       </button>
-      <StageLoreNodes v-if="expanded(child)" :folder="child" :all="all" :book-id="bookId" :roles="roles" :revision="revision"/>
+      <StageLoreNodes v-if="expanded(child)" :folder="child" :all="all" :book-id="bookId" :roles="roles" :revision="revision" :match="match"/>
     </li>
     <li v-for="entry in folder.leaves" :key="'leaf:'+entry.id" :data-entry="entry.id" :class="{inactive:!entry.active}">
       <button class="leaf-row" :aria-expanded="openNotes.has(entry.id)" @click="toggle(entry)">
@@ -51,7 +54,8 @@ function role(entry:LoreEntry) {
       </button>
       <article v-if="openNotes.has(entry.id)" class="lore-note">
         <p class="note-rule"><span :aria-label="role(entry)">{{ entry.slot==='world_lore_before'?'角色设定前':'角色设定后' }}</span><span>{{ triggerText(entry) }}</span><span v-if="!entry.active">未发送</span><span>{{ textMeasure(entry.active?entry.content:'') }}</span></p>
-        <p v-if="entry.active">{{ entry.content }}</p>
+        <p v-if="entry.active && match?.entryId===entry.id">{{ entry.content.slice(0,entry.content.indexOf(match.line)) }}<mark ref="highlights">{{ match.line }}</mark>{{ entry.content.slice(entry.content.indexOf(match.line)+match.line.length) }}</p>
+        <p v-else-if="entry.active">{{ entry.content }}</p>
         <template v-else-if="notes.has(entry.id)">
           <p role="status">{{ notes.get(entry.id)?.text }}</p>
           <button v-if="notes.get(entry.id)?.state==='error'" class="retry" @click="load(entry)">重新读取</button>
@@ -61,6 +65,7 @@ function role(entry:LoreEntry) {
   </ul>
 </template>
 <style scoped>
+.lore-note mark {background:#503e24;color:var(--stage-amber)}
 .lore-tree {margin:2px 0 2px 12px;padding:0 0 0 9px;list-style:none;border-left:1px solid #2a2a2a}
 .folder-row,.leaf-row {display:flex;width:100%;min-height:25px;align-items:center;gap:8px;padding:3px 6px;text-align:left;border-radius:4px;font:400 13px/18px var(--sans)}
 .folder-row:hover,.leaf-row:hover,.leaf-row[aria-expanded=true] {background:#262626}

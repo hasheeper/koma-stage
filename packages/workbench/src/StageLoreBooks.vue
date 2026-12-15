@@ -4,8 +4,9 @@ import type {AssemblyEntry,LoreBook} from '@koma/protocol'
 import AppIcon from './AppIcon.vue'
 import StageLoreNodes from './StageLoreNodes.vue'
 import {loreRoles,loreTree} from './lore-tree'
+import type {LoreMatch} from './inspection'
 
-const props=defineProps<{books:LoreBook[]; entries:AssemblyEntry[]; revision?:string}>()
+const props=defineProps<{books:LoreBook[]; entries:AssemblyEntry[]; revision?:string; match?:LoreMatch}>()
 const all=ref(false)
 const overrides=ref(new Map<string,boolean>())
 const groups=computed(()=>props.books.map(book=>({book,tree:loreTree(book.entries,all.value)})))
@@ -34,7 +35,8 @@ function open(id:string,count:number) {return overrides.value.get(id) ?? (all.va
         <small>{{ tree.active }}/{{ book.entries.length }}</small>
         <AppIcon name="i-chevron" class="fold" :class="{on:open(book.bookId,tree.active)}"/>
       </button>
-      <StageLoreNodes v-if="open(book.bookId,tree.active)" :key="String(all)" :folder="tree" :all="all" :book-id="book.bookId" :roles="roles" :revision="revision"/>
+      <StageLoreNodes v-if="open(book.bookId,tree.active)" :key="String(all)" :folder="tree" :all="all" :book-id="book.bookId" :roles="roles" :revision="revision"
+        :match="match?.bookId===book.bookId ? match : undefined"/>
     </section>
   </section>
 </template>

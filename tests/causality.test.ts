@@ -7,6 +7,7 @@ import {loadApp} from '../packages/server/src/app-package'
 import {database} from '../packages/server/src/database'
 import {workingMemory} from '../packages/server/src/working-memory'
 import {Ledger} from '../packages/server/src/ledger'
+import {relatedMemories,stateTree,variableLinks} from '../packages/workbench/src/state-tree'
 import {currentTask,mockModels,response} from '../packages/server/src/model-fixture.test-support'
 
 const root=resolve(process.env.LUTIE_ROOT ?? '../project-lutie','dist-koma/lutie.koma-app')
@@ -171,6 +172,19 @@ it('binds 17 turns to three guarded steps, rolls back the join, and isolates the
     expect(firstPaths.filter(p=>p.startsWith('/graph/edges/'))).toHaveLength(1)
     expect(run().web.nodes.pudding?.alive).toBe(true)
     expect(first.mutations.find(m=>m.op==='touch')?.path).toBe('/graph/nodes/water')
+    const inspection=ledger.inspectRun(view(),first.checkpointId)
+    const point=ledger.inspectState(view(),first.checkpointId)
+    const links=variableLinks(inspection,point,stateTree(point.state,point.previous!.state))
+    expect(inspection.episodes.map(e=>e.episodeId)).toEqual([...originalIds].reverse())
+    expect(ledger.inspectTurns(view(),first.checkpointId,second.episodeId)).toEqual(second.turns)
+    expect(links.filter(l=>l.mutation.path==='/items/cup').map(l=>l.path)).toEqual(['game.run.recognitions[0]'])
+    expect(links).toContainEqual(expect.objectContaining({path:'game.run.web.nodes.light.repeatCount',delta:'0 → 1'}))
+    expect(links.find(l=>l.path==='game.run.web.nodes.water')?.mutation.op).toBe('touch')
+    expect(relatedMemories(links,'game.run.recognitions[0].memoryId').links.map(l=>l.episode.episodeId)).toEqual([first.episodeId])
+    expect(relatedMemories(links,'game.run.air').links).toEqual([])
+    expect(links.some(l=>l.episode.episodeId===third.episodeId)).toBe(false)
+    const earlier=ledger.inspectState(view(),turns[4].checkpointId)
+    expect(variableLinks(inspection,earlier,stateTree(earlier.state,earlier.previous!.state))).toEqual([])
     expect(run().recognitions).toMatchObject([{itemId:'cup',floorId:delivery.id}])
     expect(ledger.blame('local',pendingPath).at(-1)).toMatchObject({sourceId:second.episodeId,op:'update',
       payload:{before:{status:'pending'},after:{status:'live'}}})
@@ -210,6 +224,9 @@ it('binds 17 turns to three guarded steps, rolls back the join, and isolates the
     expect(ledger.readEpisode('local',secondId)?.sourceEpisodeId).toBe('ep-1')
     const original=view().branchId
     await issue('fork',{sourceCheckpointId:turns[4].checkpointId})
+    expect(()=>ledger.inspectState(view(),first.checkpointId)).toThrow('INVALID_ACTION')
+    expect(()=>ledger.inspectRun(joined.snapshot,turns[4].checkpointId)).toThrow('MOUNT_STALE')
+    expect(ledger.inspectRun(view(),view().checkpointId).episodes).toEqual([])
     expect(ledger.recentEpisodes('local')).toEqual([])
     expect(ledger.readEpisode('local',first.episodeId)).toBeUndefined()
     expect(inspectAtHead()).toEqual({found:false})

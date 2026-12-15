@@ -61,7 +61,10 @@ try {
   assert.equal(await card.count(),1)
   assert.match(await main.locator('.zone-card').innerText(),/2 轮/)
   assert.equal(await main.locator('.zone-card .preview').innerText(),'露缇杯子只响了一下。雨还在响。')
-  assert.deepEqual(await main.locator('.counts dd').allTextContents(),['15','6','1'])
+  const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondScene')
+  const source:WriterPage=floor.presentation.pages[0]
+  const lore=source.entries!.filter(e=>e.marker==='world_lore_before'||e.marker==='world_lore_after').flatMap(e=>e.items ?? [])
+  assert.deepEqual(await main.locator('.counts dd').allTextContents(),['15',String(lore.length),'1'])
   assert.equal(await main.locator('.compact-group .turn-answer .writer-page .line').innerText(),'亮着呢。')
   assert.equal(await main.locator('.compact-group .turn-answer').evaluate(el=>getComputedStyle(el).borderTopWidth),'1px')
   assert.equal(await main.getByText('前往餐厨',{exact:true}).count(),1)
@@ -136,7 +139,7 @@ try {
   assert.deepEqual(await positionOfActions(),beforeHover)
   const buttons=last.locator('.ask-a-acts .icon-action')
   assert.deepEqual(await buttons.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label'))),
-    ['查看模型原文','查看本轮上下文','从此处分叉','执行审计记录'])
+    ['重演本轮','查看模型原文','查看本轮上下文','从此处分叉','执行审计记录'])
   assert.ok(await buttons.evaluateAll(els=>els.every(el=>el.getBoundingClientRect().width===26 && el.getBoundingClientRect().height===26 && !el.textContent?.trim() && (el.querySelector('use')?.getBBox().width ?? 0)>0)))
   await page.waitForFunction(()=>{const button=document.querySelector('.ask-a-acts [aria-label="查看模型原文"]:hover');return button && getComputedStyle(button,'::after').visibility==='visible' && getComputedStyle(button,'::after').opacity==='1'})
   const focusBox=(await last.boundingBox())!
@@ -199,16 +202,15 @@ try {
   await entry.click()
   const preset=deck.getByRole('tab',{name:'预设序列'})
   await preset.waitFor()
-  assert.deepEqual(await deck.getByRole('tab').allTextContents(),['预设序列','世界书','GM 场记'])
+  assert.deepEqual(await deck.getByRole('tab').allTextContents(),['预设序列','世界书','变量','记忆','GM 场记'])
   const list=deck.getByRole('tabpanel')
   const top=list.locator('[data-section] > .tree-guide > .prompt-entry')
-  const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondScene')
-  const source:WriterPage=floor.presentation.pages[0]
-  const lore=source.entries!.filter(e=>e.marker==='world_lore_before'||e.marker==='world_lore_after').flatMap(e=>e.items ?? [])
   const before=source.entries!.find(e=>e.marker==='world_lore_before')!.items!
   const wire=floor.evidence.find((event:{seq:number})=>event.seq===source.contextSeq).data.messages
   assert.deepEqual(await top.evaluateAll(rows=>rows.map(el=>el.getAttribute('data-kind'))),[
-    ...Array(13).fill('prompt'),'world','scene','note','history','current','prompt',
+    ...Array(source.entries!.findIndex(e=>e.marker==='world_lore_before')).fill('prompt'),
+    'world','scene','note','history','current',
+    ...source.entries!.slice(source.entries!.findIndex(e=>e.kind==='current')+1).filter(e=>e.kind==='text').map(()=>'prompt'),
   ])
   const presetHead=list.locator('.preset-head')
   assert.equal(await presetHead.locator('strong').innerText(),'场景续演')
@@ -339,7 +341,8 @@ try {
   await list.evaluate(el=>el.scrollTop=0)
   await page.mouse.move(400,100)
   await page.locator('.panel').screenshot({path:join(out,'lore-all.png')})
-  await list.getByRole('button',{name:'共同经历',exact:true}).click()
+  const sharedFolder=list.getByRole('button',{name:'共同经历',exact:true})
+  if (await sharedFolder.getAttribute('aria-expanded')==='false') await sharedFolder.click()
   const empty=list.locator('[data-entry="shared"]')
   await empty.getByRole('button').click()
   assert.match(await empty.innerText(),/本分支还没有可回忆的留影/)
@@ -358,6 +361,13 @@ try {
   assert.equal(await presetHead.locator('strong').innerText(),'场景开场')
   await deck.getByRole('tab',{name:'GM 场记'}).click()
   await deck.getByText('本轮未注入场记').waitFor()
+  await deck.getByRole('tab',{name:'变量'}).click()
+  await deck.locator('[data-path="game"]').waitFor()
+  await deck.getByRole('button',{name:'仅看变化'}).click()
+  assert.ok(await deck.locator('.node').count()>0)
+  await deck.getByRole('tab',{name:'记忆'}).click()
+  await deck.getByRole('button',{name:/本周目/}).click()
+  await deck.getByText('本周目还没有已结算的分幕').waitFor()
   await page.keyboard.press('Escape')
   assert.ok(await more.evaluate(el=>el===document.activeElement))
   await page.getByRole('button',{name:'当前分支'}).click()
