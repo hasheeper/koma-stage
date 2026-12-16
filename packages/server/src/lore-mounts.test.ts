@@ -15,7 +15,8 @@ it('mounts, edits, moves, disables and removes a Markdown book in one running ho
   const respond=()=>issue('respondDining',{pick:{kind:'custom',text:'港雾'}})
   const prefix='---\nid: light\nactivation: conditional\nslot: world_lore_before\nmatch:\n  place: [living, dining]\n  cycle: 2\n---\n'
   try {
-    expect(page().loreBooks).toHaveLength(3)
+    const bundled = read().map(book => book.bookId)
+    expect(page().loreBooks!.map(book => book.bookId)).toEqual(bundled)
     mkdirSync(dir,{recursive:true})
     writeFileSync(join(book,'book.json'),JSON.stringify({bookId:'harbour',name:'港口记事',scope:'auxiliary'}))
     const path=join(dir,'潮灯.md')
@@ -46,7 +47,7 @@ it('mounts, edits, moves, disables and removes a Markdown book in one running ho
     rmSync(join(shelf,'mounts.json'))
     expect(gmLoreCandidates(read()).some(e=>e.bookId==='harbour')).toBe(true)
     rmSync(book,{recursive:true})
-    expect(read()).toHaveLength(3)
+    expect(read().map(book => book.bookId)).toEqual(bundled)
     await issue('switch',{branchId:oldBranch})
     expect(page()).toEqual(oldPage)
   } finally {db.close();rmSync(dataDir,{recursive:true,force:true})}

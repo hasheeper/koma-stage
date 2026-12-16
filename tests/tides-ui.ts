@@ -179,6 +179,7 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
       if(last) {
         await finish()
         await f.locator('#runSummary[open]').waitFor()
+        assert.equal(await f.locator('#agentPresence').isVisible(),false)
         await shot('summary')
       } else await throughSeason(f,finish)
       assert.equal(read().phase,last?'summary':'brief')

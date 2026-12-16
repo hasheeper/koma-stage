@@ -1,7 +1,7 @@
 import { it, expect, afterEach } from 'vitest'
 import { zoneFixture, adopted, initialDraft, prefill, forkLine, windowNote } from '../../../tests/zone-fixture'
 
-import {executionEvent,z,type WriterPage} from '@koma/protocol'
+import {executionEvent,gmLoreCandidates,z,type WriterPage} from '@koma/protocol'
 import {api} from './http'
 const mist=(page:WriterPage)=>page.loreBooks!.find(b=>b.bookId==='norrens')!.entries.find(e=>e.id==='mist-sea')!
 const notes=(p:WriterPage)=>p.entries?.filter(e=>e.marker==='gm_notes').flatMap(e=>e.items ?? []).map(({turn,text})=>({turn,text}))
@@ -87,7 +87,8 @@ it('freezes emitted lore only in requests and adopted pages, and serves unsent s
   const messages=z.object({messages:z.object({role:z.string(),content:z.unknown()}).array()}).parse(gm.data).messages
   const parts=z.array(z.object({text:z.string()})).parse(messages.findLast(m=>m.role==='user')!.content)
   const task=JSON.parse(parts[0].text)
-  expect(task.loreCandidates).toEqual([{bookId:'norrens',entryId:'mist-sea',title:'迷雾海的航路',when:expect.stringContaining('外海')}])
+  expect(task.loreCandidates).toEqual(gmLoreCandidates(ledger.extension.readLoreCatalog!()))
+  expect(task.loreCandidates).toContainEqual({bookId:'norrens',entryId:'mist-sea',title:'迷雾海的航路',when:expect.stringContaining('外海')})
   for(const floor of ledger.history('local')) {
     for(const page of floor.presentation.pages) {
       const trace=executionEvent.array().parse(floor.evidence).find(e=>e.seq===page.contextSeq)!

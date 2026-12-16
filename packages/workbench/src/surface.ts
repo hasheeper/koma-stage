@@ -4,6 +4,7 @@ import type { AppType } from '@koma/server/api'
 import { shallowRef, ref } from 'vue'
 import {
   executionEvent,
+  surfaceActivity,
   type ExecutionEvent,
   command,
   identity,
@@ -316,12 +317,14 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       records.value = new Map()
       void history(s)
       const channel = new MessageChannel()
+      let subscribed = false
       port = channel.port1
       port.onmessage = ({ data }) => {
         const m = up.safeParse(data)
         if (!m.success || !current.value || !sameMount(current.value, m.data)) return
         if (m.data.type === 'ready') {
           clearTimeout(timer)
+          subscribed = !!cfg.capabilities.activity && m.data.activity === true
           ready.value = true
           return
         }
@@ -372,6 +375,12 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         if (token !== handshake) return
         const parsed = executionEvent.safeParse(JSON.parse((ev as MessageEvent).data))
         if (parsed.success) merge([parsed.data])
+      })
+      events.addEventListener('activity', (ev) => {
+        if (!subscribed || token !== handshake || !current.value) return
+        const parsed = surfaceActivity.safeParse(JSON.parse(ev.data))
+        if (!parsed.success || !sameMount(current.value, parsed.data)) return
+        if (forwarded.has(parsed.data.clientRequestId)) channel.port1.postMessage(parsed.data)
       })
       events.addEventListener('background-error', (ev) => {
         if (token !== handshake || !current.value) return

@@ -44,10 +44,10 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
       expect(allowed).toHaveLength([7,7,4,3,2,2,2,2,2,2,2][slice-32])
       expect(before.run.vitals.hydCap).toBe(Math.max(25,100-(slice-32)*15))
       const room=slice===34 || slice===35?'office':'pool'
-      if(slice>=33) await expect(issue('departOuting',{dest:'shoal',mode:'solo'})).rejects.toMatchObject({code:'INVALID_ACTION'})
+      if(slice>=33) await expect(issue('departOuting',{dest:'shoal',mode:'carry'})).rejects.toMatchObject({code:'INVALID_ACTION'})
       await issue('enterScene',{room})
       // Still air multiplies the cost by 1.5, and slice 34 has a further 1.3 seasonal multiplier.
-      if(room==='office') expect([before.run.vitals.hyd,read().run.vitals.hyd]).toEqual(slice===34?[70,51]:[51,36])
+      if(room==='office') expect([before.run.vitals.hyd,read().run.vitals.hyd]).toEqual(slice===34?[70,47]:[47,29])
       await issue('openScene')
       if(slice>=33) {
         expect(read().run.turn.script.id).toMatch(/^wane-/)

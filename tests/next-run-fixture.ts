@@ -17,6 +17,7 @@ type Game = {
   run:{
     runIndex:number, slice:number, cycle:number, phase:string, inspiration:number,
     history:{slice:number,changes:string[],room:string}[], snapshots:unknown[],
+    items:{id:string}[], firstSolo:string, recognitions?:{itemId:string}[],
     lastDecay?:{slice:number}, ending:Archive|null,
     research:{eligible:string[],claimed:string[]},
     cradle:{coreId:string,status:string,usedAnchors:string[],awakenedNodeId?:string}[],
@@ -30,6 +31,7 @@ export async function nextRunFixture() {
   const {extension,info,inspector,samples}=await loadApp(root)
   const db=database(':memory:')
   let calls=0
+  let gift: string | undefined
   const models=mockModels(async args=>{
     calls++
     const {event,context}=currentTask(args)
@@ -47,13 +49,15 @@ export async function nextRunFixture() {
       const {gmNote}=samples.gm.commit_scene_settlement.input as {gmNote:string}
       if(context.场景.意向) return ask(event.action,{gmNote})
       return ask(event.action,{title:'观察窗',gmNote,focusStar:'water',
-        episodes:[{id:'one',title:'窗边',startTurn:1,endTurn:context.本场.总轮数,summary:'窗边',deltas:[]}]})
+        episodes:[{id:'one',title:'窗边',startTurn:1,endTurn:context.本场.总轮数,summary:'窗边',deltas:[],
+          ...(gift && {recognizedItemId:gift})}]})
     }
     return ask('run_writer',samples.gm.openScene.input)
   },async args=>{
     calls++
     const close=JSON.stringify(args.prompt).includes('本轮指定 close')
-    const text=close ? samples.writer.close : '<beat speaker="lutie">窗边。</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>'
+    const line=gift ? '焦糖布丁。' : '窗边。'
+    const text=close ? samples.writer.close : '<beat speaker="lutie">'+line+'</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>'
     return response([{type:'text',text}])
   })
   const ledger=new Ledger(db,extension,info.release,models)
@@ -81,13 +85,24 @@ export async function nextRunFixture() {
     const first=before.runIndex===1
     if(first && slice===9) await issue('selectAir',{air:'tide'})
     if(first && slice===11) await issue('selectAir',{air:'still'})
-    if(first && (slice===5 || slice===10)) {
+    if(first && slice===5) {
+      await issue('departOuting',{dest:'street',mode:'solo'})
+      gift=run().items[0].id
+      await issue('enterScene',{room:'dining',itemId:gift})
+      await issue('openScene')
+      await closeScene()
+      assert.equal(run().firstSolo,'completed')
+      assert.equal(run().recognitions?.[0].itemId,gift)
+      gift=undefined
+    } else if(first && slice===10) {
       await issue('departOuting',{dest:'shoal',mode:'carry'})
       await issue('chooseOuting',{pick:0})
       await issue('completeOuting')
     } else {
       const reunion=before.cradle.find(slot=>slot.status==='ready_to_awaken')
-      const room=first && (slice===6 || slice===7)?'dining':first && slice===9?'support':'pool'
+      // Visit the office after the dining room to exercise depletion before the first carrier trip.
+      const visits: Record<number,string> = {6:'dining',7:'dining',8:'office',9:'office'}
+      const room=first ? visits[slice] ?? 'pool' : 'pool'
       await issue('enterScene',reunion ? {coreId:reunion.coreId}:{room})
       await issue('openScene')
       await closeScene()

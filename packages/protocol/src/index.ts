@@ -56,7 +56,27 @@ export const capabilities = z.object({
   inspector: z.boolean(),
   manualSaves: z.boolean(),
   aiSettings: z.boolean(),
+  activity: z.boolean().optional(),
 })
+// Only keys from this static, app-owned vocabulary may reach a player surface.
+const activityKey = z.string().regex(/^[a-zA-Z][\w.-]*$/)
+export const publicActivitySpec = z.strictObject({
+  actions: z.array(id).readonly(),
+  agent: activityKey.optional(),
+  tools: z.record(id, activityKey).readonly().optional(),
+})
+export type PublicActivitySpec = z.infer<typeof publicActivitySpec>
+export const surfaceActivity = z.strictObject({
+  ...identity.shape,
+  type: z.literal('ui.surface.activity'),
+  clientRequestId: id,
+  executionId: id,
+  seq: z.int().positive(),
+  stepId: z.int().positive(),
+  key: activityKey,
+  phase: z.enum(['start', 'response', 'complete']),
+})
+export type SurfaceActivity = z.infer<typeof surfaceActivity>
 export const snapshot = identity.extend({
   revision: z.int().nonnegative(),
   checkpointId: id,
@@ -150,6 +170,7 @@ export const push = snapshot.extend({
 })
 export const down = z.discriminatedUnion('type', [
   push,
+  surfaceActivity,
   identity.extend({ type: z.literal('receipt'), receipt }),
   identity.extend({ type: z.literal('error'), clientRequestId: id, error: failure }),
   identity.extend({ type: z.literal('ui.surface.restoreFocus') }),
@@ -161,7 +182,7 @@ export const up = z.discriminatedUnion('type', [
   command.extend({ type: z.literal('command') }),
   folioRequest,
   identity.extend({ type:z.literal('ui.launcher') }),
-  identity.extend({ type: z.literal('ready') }),
+  identity.extend({ type: z.literal('ready'), activity: z.literal(true).optional() }),
   identity.extend({ type: z.literal('ui.inspector.toggle') }),
   identity.extend({ type: z.literal('ui.inspector.configure'), requestId: id }),
 ])
@@ -271,6 +292,7 @@ export const executionEvent = identity.extend({
 export type ExecutionEvent = z.infer<typeof executionEvent>
 export interface KomaApp<S> {
   readLoreCatalog?():LoreCatalog
+  publicActivity?: PublicActivitySpec
   appId: string
   initial(): S
   state: z.ZodType<S>

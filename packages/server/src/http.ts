@@ -5,8 +5,12 @@ import { inspectorStyle,type InspectorStyle } from './inspector'
 import { Hono, type Context } from 'hono'
 import { validator } from 'hono/validator'
 import { streamSSE } from 'hono/streaming'
-import { folioRequest, command, identity, z, type Manifest, type Snapshot, type Receipt, type Identity } from '@koma/protocol'
+import {
+  folioRequest, command, identity, publicActivitySpec, sameMount, z,
+  type Manifest, type Snapshot, type Receipt, type Identity, type SurfaceActivity, type ExecutionEvent,
+} from '@koma/protocol'
 import { Ledger, Rejected, saveTarget } from './ledger'
+import { activityProjector } from './surface-activity'
 const mountBody = z.object({ mountId: z.uuid(),target:saveTarget.optional(),resume:z.boolean().optional() })
 const named=z.object({name:z.string().trim().min(1).max(64)})
 const slotChange=folioRequest.pick({slot:true,version:true,note:true,expectedCheckpointId:true})
@@ -56,6 +60,16 @@ export function api<S>(
   loadRecapRules?:()=>Promise<unknown>,
 ) {
   const session=(c:Context)=>c.req.header('x-stage-session') ?? c.req.query('session') ?? defaultSessionId
+  const activity = publicActivitySpec.safeParse(ledger.extension.publicActivity).data
+  const listeners = new Set<(message: SurfaceActivity) => void>()
+  if (activity) {
+    // Pair once per work, so a reconnect can receive the next live step without replaying history.
+    const project = activityProjector(activity)
+    ledger.journal.observers.add(event => {
+      const message = project(event)
+      if (message) for (const send of listeners) send(message)
+    })
+  }
   function inspect<T extends Identity>(input:T, c:Context) {
     c.header('Cache-Control','no-store')
     if (!inspector || input.sessionId !== session(c)) throw new Rejected('INVALID_ACTION')
@@ -135,7 +149,8 @@ export function api<S>(
         modelSettings: inspector && ledger.settings ? ledger.settings.read() : null,
         surface,
         sessionId:session(c),
-        capabilities: { manualSaves: !!ledger.extension.saveSlots?.length, aiSettings: false, inspector },
+        capabilities: { manualSaves: !!ledger.extension.saveSlots?.length, aiSettings: false, inspector,
+          ...(activity && {activity:true}) },
       }),
     )
     .post('/api/executions/:id/stop',validator('json',raw=>identity.parse(raw)),c=>{
@@ -197,8 +212,10 @@ export function api<S>(
         const ended = new Promise<void>((resolve) => {
           finish = resolve
         })
+        let mount: Identity | undefined
         const send = (s: Snapshot, receipt?: Receipt) => {
           if (s.sessionId!==sessionId) return
+          mount = identity.parse(s)
           void stream
             .writeSSE({
               id: String(s.revision),
@@ -216,10 +233,14 @@ export function api<S>(
           })}).catch(finish)
         }
         const unsubscribePending = ledger.onPendingFailure(pendingFailed)
-        const execution=(event:import('@koma/protocol').ExecutionEvent)=>{
-          if(inspector && event.sessionId===sessionId) void stream.writeSSE({event:'execution',data:JSON.stringify(event)}).catch(finish)
+        const execution = (event: ExecutionEvent) => {
+          if (event.sessionId === sessionId) void stream.writeSSE({event:'execution',data:JSON.stringify(event)}).catch(finish)
         }
-        ledger.journal.observers.add(execution)
+        const sendActivity = (message: SurfaceActivity) => {
+          if (mount && sameMount(mount, message)) void stream.writeSSE({event:'activity',data:JSON.stringify(message)}).catch(finish)
+        }
+        if (inspector) ledger.journal.observers.add(execution)
+        if (activity) listeners.add(sendActivity)
         const changed=(value:import('./settings-contract').PublicSettings)=>{
           void stream.writeSSE({event:'model-settings',data:JSON.stringify({revision:value.revision})}).catch(finish)
         }
@@ -235,6 +256,7 @@ export function api<S>(
         } finally {
           ledger.settings?.observers.delete(changed)
           ledger.journal.observers.delete(execution)
+          listeners.delete(sendActivity)
           unsubscribe()
           unsubscribePending()
           subscribers.delete(send)

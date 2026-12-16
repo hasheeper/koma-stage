@@ -341,7 +341,8 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
   const next = await issue('respondScene', { pick: { kind: 'custom', text: '杯子里有什么？' } })
   const gm = ledger.journal.events(next.receipt.executionId).find(e => e.kind === 'model_start')
   expect(gm?.data).toMatchObject({ providerId: 'b', toolTransport: 'text_compat', stopSequences: ['</tool_call>'] })
-  expect(calls).toEqual(['a/writer', 'a/fast', 'a/gm', 'a/writer', 'a/fast', 'b/gm', 'b/writer'])
+  // The work binds both whispers to Writer. The repair still uses the accepted fast slot.
+  expect(calls).toEqual(['a/writer', 'a/writer', 'a/gm', 'a/writer', 'a/fast', 'b/gm', 'b/writer'])
   const events = ledger.journal.events(receipt.executionId)
   expect(events[0].data).toMatchObject({ modelSettings: { mode: 'live', revision: 2 } })
   expect(events.filter((e) => e.kind === 'model_start').map((e) => e.data)).toEqual([

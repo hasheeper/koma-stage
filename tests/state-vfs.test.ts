@@ -64,7 +64,7 @@ it('projects a fresh season into the real GM and Writer requests without copying
     const writer = events.find(e=>e.kind==='writer_request')!.data
     const sent = z.object({messages:z.array(z.object({content:z.string()}))}).parse(writer)
     const text = sent.messages.map(m=>m.content).join('\n')
-    expect(context.世界书).toHaveLength(3)
+    expect(context.世界书).toHaveLength(4)
     for (const note of context.世界书) expect(text.split(note)).toHaveLength(2)
     for (const star of context.活星) {
       expect(text).toContain(star.质地)

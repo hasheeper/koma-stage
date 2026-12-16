@@ -260,6 +260,7 @@ flowchart LR
 | 命令与回执 | 命令含挂载身份、`clientRequestId / expectedCheckpointId / action / payload`；回执含 `executionId / checkpointId / floorId? / replayed` 与结果。分叉另带 `sourceCheckpointId`。 |
 | 视图推送与重连 | 同支 `commit` 推进检查点并保留本地播放；切支/重挂发原子 `replace`（新分支、递增 `mountEpoch`、检查点、视图）并作废旧请求、队列与在播演出（含 `A → B → A`）。 |
 | 跨框热键与焦点 | `ui.inspector.toggle`（macOS `Cmd+\` / Win `Ctrl+\`，跳过 IME 与编辑态）与 `ui.surface.restoreFocus` 走同一 `MessagePort`，业务提交与 head 增量为 0。 |
+| 作品公开活动流（`Surface Activity`，`0.5.13+`） | 作品在 `KomaApp.publicActivity`（`PublicActivitySpec`：`actions`、可选 `agent` 与 `tools` 静态键映射）声明可向玩家公开的执行步骤。宿主经 `init.capabilities.activity?: boolean` 宣告支持，游戏在 `ready` 可选回传 `activity: true` 订阅（沿用握手版本 1，旧作品与旧宿主均向后兼容）。Server 从 `Journal` 投影严格白名单消息 `ui.surface.activity`（仅含 `Identity`、`clientRequestId`、`executionId`、`seq`、`stepId`、`key`、`phase: 'start' \| 'response' \| 'complete'`，严禁任意 `data`、工具参数、模型原文与内部推理外泄；排除 `background/`），复用 `/api/events` SSE 增加 `event: activity`（工作台与 `--play` 均可用，而原始 `execution` 流在 `--play` 下保持关闭）。Workbench 按 `subscribed && sameMount && forwarded.has(clientRequestId)` 转发至 `MessagePort`（含抽屉重试 `ui.surface.retry` 的新 `requestId`）。活动消息仅用于展示，**步骤完成、命令提交与画面揭幕三时点解耦**，最终转场主权归游戏所有。[协议定义](../packages/protocol/src/index.ts) · [活动投影](../packages/server/src/surface-activity.ts) · [转发桥](../packages/workbench/src/surface.ts) |
 
 ---
 
