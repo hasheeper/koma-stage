@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
+import {actorName} from './stream'
 import AppIcon from './AppIcon.vue'
 import StageRecapBody from './StageRecapBody.vue'
 import type { SceneZone } from './zones'
@@ -22,10 +23,9 @@ const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原
 const page = computed(() => props.zone.turns.findLast(turn => turn.floor && turn.pages.length)?.pages.at(-1))
 const preview = computed(() => {
   const blocks = page.value?.blocks
-  const line = blocks?.findLast(b => b.speaker && props.speakers[b.speaker] !== '旁白') ?? blocks?.at(-1)
+  const line = blocks?.findLast(b => actorName(b,props.speakers)) ?? blocks?.at(-1)
   if (!line) return
-  const speaker = line.speaker && (props.speakers[line.speaker] ?? line.speaker)
-  return {text:line.text, by:speaker === '旁白' ? undefined : speaker}
+  return {text:line.text, by:actorName(line,props.speakers)}
 })
 const counts = computed(() => {
   const entries=page.value?.entries

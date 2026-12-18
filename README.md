@@ -16,13 +16,35 @@ pnpm build
 pnpm start --app ../project-lutie/dist-koma/lutie.koma-app --surface ../project-lutie --data .stage/agent-v05 --port 4312 --surface-port 4313
 ```
 
-打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.7）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
+打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.15）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
 
-新实例以 Mock 和空供应商池启动。抽屉「… → 模型与供应商」里可选择协议、填写 Base URL 与 Key、获取模型列表或手动添加 ID。按需点「测试连接」，分配 GM、Writer 与可选 Fast，选择 Live 后保存。底栏模型菜单支持原位换绑，下一次受理的执行使用新配置。低语与格式修复在 Fast 留空时使用 Writer。
+新实例以 Mock 和空供应商池启动。抽屉「… → 模型与供应商」里可选择协议、填写 Base URL 与 Key、获取模型列表或手动添加 ID。按需点「测试连接」，分配 GM、Writer 与可选 Fast，选择 Live 后保存。底栏模型菜单支持原位换绑，下一次受理的执行使用新配置。Lutie 的低语选择 `whisper_writer` 档，默认使用 Writer。驻留温习显式选择 Fast，格式修复也优先使用 Fast，未绑定时使用 Writer。
 
 宿主把连接存入数据根的 `settings/models.json`，密钥仅保存在服务端。编辑留空保留原 Key；重新打开仅显示脱敏尾号。已有旧配置时可在新数据目录首次启动时通过 `--models` 导入一次。`--play` 隐藏调试界面，`--demo` 可启动原确定性观察舱演示。
 
+## 接入与独立验收
+
+内置的[法庭示例](tests/hearing/server.ts)使用一个证词状态、两轮质询和一个手动槽。浏览器从 [web/index.html](tests/hearing/web/index.html) 进入。Manifest 的 `entries.publicDirs` 声明可直接加载的目录，示例公开 `web` 与 `assets`。未声明时默认开放入口所在目录，旧版 `prototype` 布局沿用原有资源目录。
+
+- 浏览器通过 `@koma/protocol/surface` 的 `connectSurface({appId,decode})` 连接。作品负责视图类型、命令时限与演出。调用方中止等待后，已提交的回执继续更新视图，同一执行只交付一次。[客户端接入](tests/hearing/web/court.ts)
+- 作品按需从 `@koma/protocol/zone` 引入进场、进轮、离场、场记、书目、Lens、休止和分幕函数。作品声明 `sceneLens` 与 `prepareLens` 共同接收调焦，宿主校验候选并合并目标。确定性状态写入由作品 `apply` 负责。
+- `floorActions` 预分配叙事楼层，`stateOnlyActions` 提交无楼层的检查点，`kind: 'read'` 只读。作品用 `facts.zone`、`facts.closes`、`facts.settlement`、`facts.recap` 交付事实。自定义决定载荷由 `settlementKey` 与 `pending.payload` 配套。操作权限来自 `actionPolicies`，展示词典只控制可见项、文案与阅读方式。
+- GM 原生工具与文本工具都采用作品 `writerSchema`。直达 Writer 同时支持基础信封和已声明的扩展。场景指令放在 `brief`。普通预设名 `whisper` 使用 Writer，显式 `generationProfileRef: 'fast'` 选择 Fast。
+
+仅有 Stage 的干净目录在安装依赖和 Playwright Chromium 后可以执行以下命令。
+
+```sh
+pnpm build
+pnpm typecheck
+pnpm test:core
+pnpm test:browser:core
+node --import tsx --input-type=module -e "import {buildHearing} from './tests/hearing-fixture.ts'; await buildHearing('test-results/hearing.koma-app')"
+pnpm verify:release test-results/hearing.koma-app
+```
+
 ## 验收
+
+`pnpm test:integration` 单跑真实 Lutie 包。全量 `pnpm test` 和 `pnpm test:browser` 同时覆盖独立契约与真实作品。
 
 ```sh
 pnpm typecheck
@@ -42,6 +64,6 @@ pnpm verify:release
 
 - [文档总索引](docs/README.md)
 - [设计哲学与交互宪章（v1.0 定稿）](docs/design-philosophy.md)
-- [立项与核心架构总纲（v2.1 · 0.5.7 基线）](docs/architecture.md)
+- [立项与核心架构总纲（v2.1 · 0.5.15 基线）](docs/architecture.md)
 - [工作台与 Agent 界面规范（v0.9）](docs/workbench-ui-spec.md)
 - [Lutie 适配总案](../project-lutie/docs/hosted/lutie-adapter.md) · [双仓集成路线图](../project-lutie/docs/hosted/integration-roadmap.md)

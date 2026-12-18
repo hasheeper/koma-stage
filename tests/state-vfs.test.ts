@@ -16,7 +16,6 @@ const runtime = (name:string) => import(pathToFileURL(join(root,'prototype/js/ru
 it('keeps the scene, greeting origin and confirmed GM floor with every inspector action hidden', async () => {
   const {extension,info,samples,inspector} = await loadApp(root)
   inspector.stream!.actions.length = 0
-  delete inspector.stream!.settlement
   const db = database(':memory:')
   try {
     const ledger = new Ledger(db,extension,info.release,sampleModels(samples))

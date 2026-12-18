@@ -117,14 +117,11 @@ export function makeTurns(
     }
     if (status === 'failed' || status === 'cancelled')
       for (const row of calls.values()) if (row.state === 'run') row.state = 'stopped'
-    const p = f?.presentation,
-      payload = object(f?.input ?? input.payload)
+    const p = f?.presentation
     const label = p?.display.label ?? spec?.label ?? action
     const frozen = playerMessage.safeParse(input.player)
     const origin = p?.display.playerOrigin ?? (frozen.success ? frozen.data.playerOrigin : undefined)
-    let question = frozen.success ? frozen.data.text : ''
-    if (!frozen.success && (origin || !Object.hasOwn(input, 'player')))
-      question = p?.display.text ?? (str(object(payload.pick).text) || str(payload.input))
+    const question = frozen.success ? frozen.data.text : origin ? p?.display.text ?? '' : ''
     const values = (p?.turns ?? []).map(object)
     const writerRow = [...calls.values()].findLast((c) => c.name === 'run_writer')
     const presetId = str(
@@ -140,7 +137,7 @@ export function makeTurns(
     const err = object(object(last?.data).error)
     const message = errorText(err.message)
     const providerStatus = object(modelEvent?.data).status
-    const settlement = v.stream?.settlement
+    const settlement = v.execution.settlement
     const isSettlement = action===settlement?.submit || action===settlement?.localSubmit
     const failureLabel = providerStatus === 429 || /no_keys|rate.limit/i.test(message)
       ? `请求受限${typeof providerStatus==='number' ? ' ('+providerStatus+')' : ''}，请稍后重试`
@@ -160,17 +157,17 @@ export function makeTurns(
       lane: str(policy.lane),
       tools,
       origin, outputs,
-      settlementFor:isSettlement ? str(payload.decisionId) : undefined,
-      closes:f && (str(object(p?.result).closingDecisionId) || (values.some(value=>value.mode==='close') ? f.receipt.clientRequestId : undefined)),
+      settlementFor:p?.settlementFor ?? str(input.settlementFor),
+      closes:p?.closes,
       pages: p?.pages ?? [],
       zone: p?.display.zone ?? (!f && !spec?.summary && !isSettlement ? checkpoints.get(str(input.expectedCheckpointId)) : undefined),
       events,
       error: message || (status === 'failed' && writerRow?.state === 'error' ? '本轮演出委派未通过校验。' : undefined),
       stack: errorText(err.stack),
       ...(status==='failed' && {failureLabel}),
-      canRetry:(status==='failed' || status==='cancelled') && source===s.branchId &&
+      canRetry:(status==='failed' || status==='cancelled') && source===s.branchId && !v.execution.stateOnlyActions.includes(action) &&
         (input.expectedCheckpointId===s.checkpointId || action===settlement?.submit),
-      canReroll:!!spec?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
+      canReroll:!!v.execution.policies[action]?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
       time: start?.at ?? 0,
       floor: f,
       canFork: !!f?.canFork && s.checkpoints.some((p) => p.id === f.checkpointId),
@@ -205,7 +202,7 @@ export function makeTurns(
   for (const t of turns) {
     if (superseded.has(t)) continue
     const previous = visible.at(-1)
-    const entryAction = v.actions[t.action]?.entryAction
+    const entryAction = v.execution.policies[t.action]?.entryAction
     if (
       previous?.floor &&
       entryAction === previous.action &&
@@ -230,4 +227,11 @@ export function compactGroups(turns: Turn[]) {
     else groups.push({ id: t.id, items: [t] })
   }
   return groups
+}
+
+export function actorName(block:WriterPage['blocks'][number], speakers:Record<string,string>) {
+  const name = block.speaker && (speakers[block.speaker] ?? block.speaker)
+  // Legacy Writer pages stored only the display label.
+  if (block.role==='narrator' || (!block.role && name==='旁白')) return undefined
+  return name
 }

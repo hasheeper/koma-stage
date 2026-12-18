@@ -101,6 +101,9 @@ export function episodeDetail(db: DatabaseSync, head: string, episodeId: string)
   if (episode) return {...episode, mutations: changes(db, head, 'episode', episodeId)}
 }
 
+const zoneSQL = `CASE WHEN json_type(f.presentation,'$.facts') IS NULL THEN json_extract(f.presentation,'$.display.zone')
+  ELSE json_extract(f.presentation,'$.facts.zone') END`
+
 export function readEpisode(db: DatabaseSync, head: string, episodeId: string) {
   const episode = episodeDetail(db, head, episodeId)
   if (!episode) return
@@ -110,8 +113,8 @@ export function readEpisode(db: DatabaseSync, head: string, episodeId: string) {
       (SELECT json_group_array(t.value->'$.value') FROM json_each(f.presentation,'$.turns') t)
       ELSE json_extract(f.presentation,'$.display.summary') END AS outputs
     FROM floors f JOIN lineage l ON l.id=f.checkpointId
-    WHERE json_extract(f.presentation,'$.display.zone.zoneId')=?
-      AND json_extract(f.presentation,'$.display.zone.zoneTurn') BETWEEN ? AND ?
+    WHERE json_extract(${zoneSQL},'$.zoneId')=?
+      AND json_extract(${zoneSQL},'$.zoneTurn') BETWEEN ? AND ?
     ORDER BY l.depth DESC`).all(head,episode.zoneId,episode.startTurn,episode.endTurn)
   if (turns[0]?.id !== episode.startFloorId || turns.at(-1)?.id !== episode.endFloorId ||
       turns.length !== episode.endTurn-episode.startTurn+1) throw Error('分幕楼层与当前谱系不一致')
@@ -127,10 +130,10 @@ export function readEpisode(db: DatabaseSync, head: string, episodeId: string) {
 
 function sceneFloors(db: DatabaseSync, checkpointId: string, gmFloorId: string) {
   const rows = db.prepare(`${runPath}
-    SELECT f.id, json_extract(f.presentation,'$.display.zone.zoneId') AS zone,
-      json_extract(f.presentation,'$.display.zone.zoneTurn') AS turn
+    SELECT f.id, json_extract(${zoneSQL},'$.zoneId') AS zone,
+      json_extract(${zoneSQL},'$.zoneTurn') AS turn
     FROM lineage l JOIN floors f ON f.checkpointId=l.id
-    WHERE f.id=? OR json_extract(f.presentation,'$.display.zone.zoneTurn')>0
+    WHERE f.id=? OR json_extract(${zoneSQL},'$.zoneTurn')>0
     ORDER BY l.depth`).all(checkpointId,gmFloorId)
   const zone = rows[1]?.zone
   if (rows[0]?.id !== gmFloorId || typeof zone !== 'string' || !zone) throw Error('缺少本场 GM 交付或对白楼层')

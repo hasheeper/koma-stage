@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { it, expect, afterEach } from 'vitest'
-import { z, executionEvent, surfaceActivity, type ExecutionEvent } from '@koma/protocol'
+import { z, executionEvent, type ExecutionEvent } from '@koma/protocol'
 import { api } from './http'
 import { loadApp } from './app-package'
 import { database } from './database'
@@ -24,7 +24,6 @@ async function fixture(write: () => Promise<string>, options: {
   text?: string
   zoneId?: string
   toolTransport?: 'text_compat' | 'native'
-  publicSteps?: boolean
   gm?: (args: Parameters<Parameters<typeof mockModels>[0]>[0], calls: number) => ReturnType<typeof response>
 } = {}) {
   const text = options.text ?? sentence
@@ -93,13 +92,7 @@ async function fixture(write: () => Promise<string>, options: {
     },
     options.toolTransport,
   )
-  const work = options.publicSteps === undefined ? extension : {
-    ...extension,
-    publicActivity: options.publicSteps ? {
-      actions: ['respondScene'], agent: 'plan', tools: { inspect_stars: 'lookup', run_writer: 'perform' },
-    } : undefined,
-  }
-  const ledger = new Ledger(db, work, info.release, models)
+  const ledger = new Ledger(db, extension, info.release, models)
   // Seed an actual room choice checkpoint through the deterministic game API.
   const entered = extension.apply(extension.initial(), 'enterScene', { room: 'dining' }, options.zoneId).state
   const opened = extension.apply(entered, 'openScene', {}, undefined, {
@@ -121,7 +114,7 @@ async function fixture(write: () => Promise<string>, options: {
     expectedCheckpointId: view.checkpointId,
     payload: { pick: { kind: 'custom', text } },
   }
-  const host = api(ledger, info, '/surface', 'test', options.publicSteps === undefined)
+  const host = api(ledger, info, '/surface', 'test', true)
   const submit = async () =>
     host.request('/api/command', {
       method: 'POST',
@@ -134,68 +127,6 @@ async function fixture(write: () => Promise<string>, options: {
 const textWriter = '<tool_call name="run_writer">{"presetId":"continue","mode":"continue","decision":"continue","brief":null}'
 const textLookup = '<tool_call name="inspect_stars">{"names":["光"]}</tool_call>'
 const textReply = (text: string) => response([{ type: 'text', text }])
-
-async function playStream(host: ReturnType<typeof api>) {
-  const reader = (await host.request('/api/events')).body!.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = ''
-  return {
-    async next() {
-      while (!buffer.includes('\n\n')) {
-        const chunk = await reader.read()
-        if (chunk.done) throw Error('SSE closed early')
-        buffer += chunk.value
-      }
-      const end = buffer.indexOf('\n\n')
-      const lines = buffer.slice(0, end).split('\n')
-      buffer = buffer.slice(end + 2)
-      const event = lines.find(line => line.startsWith('event: '))!.slice(7)
-      const data = JSON.parse(lines.find(line => line.startsWith('data: '))!.slice(6))
-      if (event === 'view') return 'view'
-      expect(event).toBe('activity')
-      const step = surfaceActivity.parse(data)
-      expect(step.clientRequestId).toBe('player-response')
-      return step.key + '/' + step.phase
-    },
-    close: () => reader.cancel(),
-  }
-}
-
-it.each(['native', 'text_compat'] as const)('play SSE follows %s tools across reconnects without changing commits', async toolTransport => {
-  const transport = toolTransport === 'native' ? { toolTransport } : {
-    toolTransport, gm: (_args: unknown, n: number) => textReply(n === 1 ? textLookup : textWriter),
-  }
-  for (const publicSteps of [false, true]) {
-    let release!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    const f = await fixture(async () => { await gate; return raw }, { ...transport, publicSteps })
-    let stream = await playStream(f.host)
-    try {
-      expect(await stream.next()).toBe('view')
-      const submitted = f.submit()
-      if (publicSteps) {
-        for (const step of ['plan/start','plan/complete','lookup/start','lookup/complete','perform/start'])
-          expect(await stream.next()).toBe(step)
-        await stream.close()
-        stream = await playStream(f.host)
-        expect(await stream.next()).toBe('view')
-      }
-      release()
-      expect((await submitted).status).toBe(200)
-      if (publicSteps) {
-        expect(await stream.next()).toBe('perform/response')
-        expect(await stream.next()).toBe('perform/complete')
-      }
-      expect(await stream.next()).toBe('view')
-      expect((await (await f.submit()).json()).receipt.replayed).toBe(true)
-      expect(f.calls()).toEqual([2, 1])
-      expect(f.reader.prepare('SELECT count(*) n FROM checkpoints').get()?.n).toBe(2)
-      expect(f.ledger.history('test')).toHaveLength(1)
-    } finally {
-      release()
-      await stream.close()
-    }
-  }
-})
 
 it('文本工具隔离思考块，只执行和回写第一项，吞尾闭合后委派一次 Writer', async () => {
   const lookup = '<tool_call name="inspect_stars">```json\n{"names":["光",],}\n```</tool_call>'

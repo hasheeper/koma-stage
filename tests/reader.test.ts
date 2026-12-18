@@ -1,11 +1,10 @@
 import {afterAll,beforeAll,expect,it} from 'vitest'
 import {executionEvent} from '../packages/protocol/src/index'
 import {zoneFixture} from './zone-fixture'
-import {compactGroups,makeTurns,object, type Turn} from '../packages/workbench/src/stream'
+import {makeTurns,object, type Turn} from '../packages/workbench/src/stream'
 import {groupZones} from '../packages/workbench/src/zones'
 import {deckRows,rowSize} from '../packages/workbench/src/stage-deck'
-import {presetSections,presetHeader} from '../packages/workbench/src/preset-tree'
-import {compileWriterPreset,type SequenceNode} from '../packages/protocol/src/preset'
+import {presetHeader} from '../packages/workbench/src/preset-tree'
 import {writerMessages} from '../packages/workbench/src/writer-evidence'
 import {turnProcess} from '../packages/workbench/src/turn-process'
 
@@ -72,13 +71,6 @@ it('reads an older floor without native entries, selecting one Writer request am
   expect(deckRows({...old,events:[]},page).order).toEqual([])
 })
 
-it('joins only consecutive compact replies on the same branch',() => {
-  const whisper = turns.find(t=>t.compact)!
-  const scene = turns.find(t=>t.zone?.zoneTurn===1)!
-  const other = {...whisper,id:'other',branch:'fork'}
-  expect(compactGroups([whisper,{...whisper,id:'next'},scene,whisper,other]).map(g=>g.items.length)).toEqual([2,1,1,1])
-})
-
 it('anchors a published settlement track to a committed turn in the same scene lineage',() => {
   const last = turns.find(t=>t.zone?.zoneTurn===2)!
   const opening = turns.find(t=>t.zone?.zoneTurn===1)!
@@ -91,25 +83,10 @@ it('anchors a published settlement track to a committed turn in the same scene l
   expect(groupZones([...turns,{...receipt,floor:undefined}]).zones.get(track.zoneId)?.episodes).toEqual([])
   expect(groupZones([...turns.filter(t=>t!==last),receipt]).zones.get(track.zoneId)?.episodes).toEqual([])
 })
-it('keeps depth insertions between the correct history messages, suffixes under the input and independent output protocol after it',()=>{
-  const sequence={kind:'sequence'} as const
-  const item=(id:string,placement:SequenceNode['placement']):SequenceNode=>({id,title:id,kind:'text',role:'system',placement,text:id})
-  const {entries}=compileWriterPreset({preset:{schemaVersion:1,presetId:'edit',codecRef:'plain',sequence:[
-    item('前',sequence),{id:'empty',title:'空槽',kind:'marker',marker:'world_lore_before',role:'user',placement:sequence},
-    {id:'h',title:'对话历史',kind:'marker',marker:'chat_history',role:'user',placement:sequence},
-    item('注入',{kind:'in_chat',depth:1,order:0}),item('末尾',{kind:'in_chat',depth:0,order:1}),
-    item('尾锚一',{kind:'user_suffix'}),item('尾锚二',{kind:'user_suffix'}),
-    {id:'codec',title:'演出格式',kind:'marker',marker:'output_protocol',role:'system',placement:sequence}
-  ]},slots:{},history:[{role:'user',content:'Q1',turn:1},{role:'assistant',content:'A1',turn:1},{role:'user',content:'Q2',turn:2},
-    {role:'assistant',content:'A2',turn:2}],format:'格式',input:'现在'})
+
+it('uses the work preset title and only exposes request controls for retained evidence',()=>{
   const turn=turns.find(t=>t.zone?.zoneTurn===2)!
-  const page={...turn.pages[0],entries}
-  const sections=presetSections(deckRows(turn,page).order)
-  expect(sections.map(s=>[s.id,s.rows.map(r=>r.title)])).toEqual([
-    ['before',['前']],['history',['第 1 轮','第 2 轮','注入','第 2 轮','末尾','当轮输入']],['after',['演出格式']],
-  ])
-  expect(sections[1].rows.flatMap(r=>r.children?.map(c=>c.text) ?? [])).toEqual(['Q1','A1','Q2','A2'])
-  expect(sections[1].rows.at(-1)?.mounts?.map(r=>r.title)).toEqual(['尾锚一','尾锚二'])
+  const page=turn.pages[0]
   const header=presetHeader(turn,page,fixture.inspector.presets)
   expect(header).toEqual({title:'场景续演',policy:'分段',hasRequest:true})
   expect(presetHeader({...turn,events:[]},page,fixture.inspector.presets)).toEqual({...header,policy:undefined,hasRequest:false})

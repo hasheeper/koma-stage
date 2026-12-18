@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { lensEntry, z, type AgentExtension, type GameTool, type LoreCatalog,
   type TaskEvent, type ToolOutput, type WriterCall } from '@koma/protocol'
 import {memoryBudget, projectState, type StatePath} from '@koma/protocol/state-vfs'
+import { mergeLens } from '@koma/protocol/zone'
 import { blame, episodeDetail, readEpisode, runPath } from './causality'
 import { wire } from './models'
 import { readRecord, sources, type Line } from './timeline'
@@ -64,7 +65,7 @@ export function workingMemory<S>(db: DatabaseSync, head: string, agent: AgentExt
       schema:curate,
       execute(state,input,_event,catalog=[]): ToolOutput {
         const current = agent.sceneLens?.(state,event)
-        if (!current) return {value:{accepted:false}}
+        if (!current || !agent.prepareLens) return {value:{accepted:false}}
         const changes = curate.parse(input).entries
         const paths = new Set<string>(candidates(state))
         const ids = new Set(books(catalog).map(b=>b.bookId))
@@ -73,14 +74,15 @@ export function workingMemory<S>(db: DatabaseSync, head: string, agent: AgentExt
             ids.has(item.id) : !!episodeDetail(db,head,item.id)
           if (!allowed) return {value:{accepted:false,unavailable:item.id}}
         }
-        const lens = new Map([...current, ...changes].map(entry=>[entry.target+':'+entry.id,entry]))
+        const lens = mergeLens(current,changes)
         return {
           value:{accepted:true},
-          mutation:{action:'curateSceneContext',payload:null,prepared:wire([...lens.values()])},
+          mutation:agent.prepareLens(lens),
         }
       },
     },
   }
+  if (!agent.prepareLens || !agent.sceneLens) delete tools.curate_scene_context
   function recall(state:S, call?:WriterCall) {
     const lens = call ? agent.sceneLens?.(state,event) ?? [] : []
     const suppressed = new Set(lens.filter(x=>x.target==='path' && x.mode==='suppress').map(x=>x.id))

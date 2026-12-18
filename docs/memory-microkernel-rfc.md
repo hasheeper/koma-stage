@@ -62,7 +62,7 @@
 3. **内置极简软便签 `/notes/gm_memo`（替代外部 `MEMORY.md`）**：
    - 标准路径 `/notes/gm_memo` 采用 `gm_only` 与 `ephemeral`，随检查点恢复，独立计算预算。`note.replace` 整体更新自由文本，超过 2000 字静默截断。便签记录跨场软默契与玩家偏好，`summaries` 记录时间线进展。
 4. **双层确定性写入（严禁 LLM 心算加减法或裸吐 JSON Patch）**：
-   - **轻量角色卡 / 轻游戏**：直接调用引擎内置标准 Mutator（`stat.clampAdd`、`flag.set`、`collection.upsert/remove`、`hook.open/settle/expire`、`note.replace`）；
+   - **轻量角色卡 / 轻游戏**：RFC 规划的标准 Mutator，当前版本仍通过作品 `apply` 写入。已发布的可选辅助见 [zone.ts](../packages/protocol/src/zone.ts)。规划操作包括（`stat.clampAdd`、`flag.set`、`collection.upsert/remove`、`hook.open/settle/expire`、`note.replace`）；
    - **重度独立游戏**由作品 Reducer 与守门器演进状态，宿主对前后 VFS 持久投影求差并提交。`ephemeral` 的变化仍能送入 GM 增量流，只有 `persistent` 的事实变化进入长期路径索引。
 5. **重抽（Swipe / Regenerate）沙箱隔离**：
    - 从 `parentCheckpointId` 分叉重派同一次输入。成功旧轮保留在原支，失败与取消留在执行审计。只重放当前 head 可达的已提交轮次及其场记、Lens 与工具结果。

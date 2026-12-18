@@ -1,7 +1,7 @@
 import {presentRecaps} from './recap-display'
 import {loreLibrary} from './lore-library'
 import { probe, discovery, settingsInput, SettingsError } from './settings-contract'
-import { inspectorStyle,type InspectorStyle } from './inspector'
+import { inspectorConfig, inspectorStyle,type InspectorStyle } from './inspector'
 import { Hono, type Context } from 'hono'
 import { validator } from 'hono/validator'
 import { streamSSE } from 'hono/streaming'
@@ -144,7 +144,7 @@ export function api<S>(
       c.json({
         appId: info.appId,
         release: info.release,
-        vocabulary, modelLabels:inspector ? modelLabels : [],
+        vocabulary:inspectorConfig(vocabulary,ledger.extension), modelLabels:inspector ? modelLabels : [],
         modelsEnabled: !!ledger.models || !!ledger.settings,
         modelSettings: inspector && ledger.settings ? ledger.settings.read() : null,
         surface,

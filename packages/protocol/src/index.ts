@@ -6,6 +6,7 @@ import {loreBook,loreRef,type LoreCatalog} from './lorebook'
 export * from './lorebook'
 export * from './lore-project'
 export * from './preset'
+import {recap} from './recap'
 export * from './recap'
 export { z }
 const jsonSchema = z.json()
@@ -35,7 +36,7 @@ export const stageDeck = z.object({
   injections: zoneInjection.array(),
 })
 export type StageDeck = z.infer<typeof stageDeck>
-export const readingBlock = z.object({speaker: id.optional(), text: z.string(), cues: z.record(id, z.string())})
+export const readingBlock = z.object({speaker: id.optional(), role:z.enum(['narrator','character']).optional(), text: z.string(), cues: z.record(id, z.string())})
 export type ReadingBlock = z.infer<typeof readingBlock>
 export const writerPage = z.object({
   toolCallId: id, blocks: readingBlock.array().min(1), deck: stageDeck.optional(),
@@ -139,7 +140,20 @@ export const playerOrigin = z.strictObject({
 export type PlayerOrigin = z.infer<typeof playerOrigin>
 export const playerMessage = z.strictObject({ text: z.string(), playerOrigin })
 export type PlayerMessage = z.infer<typeof playerMessage>
+/** Committed facts are independent of the work's presentation and result payload. */
+export const sceneFacts = z.strictObject({
+  zone: zoneRef.extend({phase:z.enum(['enter','turn','leave'])}).optional(),
+  closes: id.optional(),
+  settlement: z.strictObject({
+    decisionId:id, side:z.enum(['submit','confirm','local']), pending:z.boolean(),
+    sourceFloorId:id.optional(),
+  }).optional(),
+  eventOrigin:id.optional(),
+  recap:recap.optional(),
+})
+export type SceneFacts = z.infer<typeof sceneFacts>
 export const receipt = z.object({
+  facts:sceneFacts.optional(),
   clientRequestId: id,
   executionId: id,
   checkpointId: id,
@@ -230,6 +244,7 @@ export type Manifest = z.infer<typeof manifest>
 export type Json = z.core.util.JSONType
 export type Outcome<S> = {
   state: S
+  facts?: SceneFacts
   result: Json
   source?: Exclude<MutationSource, 'episode'>
   episodes?: readonly EpisodeStep<S>[]
@@ -271,6 +286,7 @@ export interface AgentExtension<S> {
   dispatch(state: S, event: TaskEvent): DispatchPolicy
   stateVfs?(state: S, event?: TaskEvent, call?: WriterCall): Iterable<StateNode>
   sceneLens?(state: S, event: TaskEvent): readonly LensEntry[] | undefined
+  prepareLens?(lens: LensEntry[]): Mutation
   /** Anchor fields use the same keys as projectContext, frozen at the checkpoint. */
   projectAnchor?(state: S, catalog: LoreCatalog): Json
   /** Project only the performed material, excluding unchosen suggestions. */
@@ -280,7 +296,7 @@ export interface AgentExtension<S> {
   displayReading?(presetId: string, value: Json): ReadingBlock[]
   writerSchema?: z.ZodObject & z.ZodType<WriterCall>
   tools: Record<string, GameTool<S>>
-  pending?(state: S): {action: string; decisionId: string} | undefined
+  pending?(state: S): {action: string; decisionId: string; payload?: Json} | undefined
   decision?(state: S): string | undefined
   joinedActions?: readonly string[]
 }
@@ -310,6 +326,8 @@ export interface KomaApp<S> {
   stateOnlyActions?: readonly string[]
   /** Pair the two receipts by decisionId on the current lineage. */
   settlement?: {submit: string; confirm: string; localSubmit?: string; legacyQuotePrefix?: string}
+  /** Custom wire format for the two halves of a settlement. */
+  settlementKey?(action:string, payload:Json): string | undefined
   actionPolicies?: Record<string, {reroll?: boolean; entryAction?: string; recapTool?: string}>
   /** Only server-side callers may submit these actions. */
   internalActions?: readonly string[]

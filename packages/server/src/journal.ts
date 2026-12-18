@@ -65,7 +65,7 @@ export class Journal {
       }
     }
   }
-  begin(c: Command, reject: (reason: 'REQUEST_CONFLICT' | 'UNAVAILABLE') => never, modelSettings?:Json, describePlayer?: () => PlayerMessage | undefined): Ticket | Receipt {
+  begin(c: Command, reject: (reason: 'REQUEST_CONFLICT' | 'UNAVAILABLE') => never, modelSettings?:Json, describePlayer?: () => PlayerMessage | undefined, settlementFor?:string): Ticket | Receipt {
     const result = transaction(this.db, () => {
       const fp = hash(canonical([c.action, c.payload, c.expectedCheckpointId]))
       const prev = this.db
@@ -88,6 +88,7 @@ export class Journal {
       const player = first ? JSON.parse(String(first.data)).player : describePlayer?.()
       return this.append(c, id, 'running', {
         player: player ?? null,
+        ...(settlementFor && {settlementFor}),
         action: c.action,
         payload: c.payload,
         expectedCheckpointId: c.expectedCheckpointId,

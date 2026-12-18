@@ -202,7 +202,9 @@ export async function runAgent<S>(
     }
   }
   if (policy.lane === 'direct_writer') {
-    await invoke('run_writer', writerCall.parse(policy.writer), randomUUID())
+    // Direct calls can also use the base envelope for work-private modes.
+    const schema = extension.writerSchema?.or(writerCall) ?? writerCall
+    await invoke('run_writer', schema.parse(policy.writer), randomUUID())
   } else {
     if (
       !Number.isSafeInteger(policy.maxSteps) ||

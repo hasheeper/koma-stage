@@ -90,6 +90,7 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       const allowed=(name:string) => name!==info.entries.server.path &&
         (name===surface || dirs.some(dir=>name.startsWith(dir+'/'))) &&
         /\.(html|css|m?js|json|webp|png|jpe?g|svg|woff2?|ttf|otf|mp[34]|m4a|ogg|wav|webm|ktx2|bin|gltf|glb|avif|ico)$/i.test(name)
+      if (!devUrl && (!allowed(surface) || !/\.html$/i.test(surface))) throw Error('作品 Surface 入口必须是可公开访问的 HTML')
       const surfaceOrigin='http://'+hostname+':'+surfacePort
       const surfaceURL=devUrl ? new URL(devUrl) : new URL(surface,surfaceOrigin+'/')
       if (surfaceURL.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(surfaceURL.hostname) ||

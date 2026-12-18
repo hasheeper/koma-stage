@@ -5,7 +5,7 @@ import { runAgent, reduceMutation, type Staged } from './agent'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import {
-  sameMount, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
+  sameMount, sceneFacts, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
   playerOrigin, playerMessage, publicReply, wireJson,
   recap as recapSchema, recapEpisode, type Recap,
   type PublicReply, type TaskEvent,
@@ -24,6 +24,7 @@ import { branchName, canonical, hash, transaction } from './database'
 import { Compactor } from './compaction'
 import { workingMemory } from './working-memory'
 import { blame, inspectMemories, publishChanges, readEpisode, recentEpisodes, recapChanges, runPath, sceneChanges } from './causality'
+import {commitFacts, historicalFacts, settlementKey, validatePolicies} from './scene-facts'
 import { stateReferences } from './state-references'
 const floorDisplay = z.object({
   zone: zoneRef.optional(),
@@ -148,8 +149,7 @@ export class Ledger<S> {
     readonly settings?: ModelSettings,
     journal?: Journal,
   ) {
-    if (extension.floorActions?.some(action => extension.stateOnlyActions?.includes(action)))
-      throw Error('同一动作不能同时预分配楼层和仅提交状态')
+    validatePolicies(extension)
     this.journal=journal ?? new Journal(db)
     this.compactor=new Compactor(db,extension,id=>this.readCheckpoint(id),(id,data)=>{
       const first=this.statement(`SELECT e.sessionId,e.branchId,e.clientRequestId,v.mountId,v.mountEpoch
@@ -452,9 +452,12 @@ export class Ledger<S> {
   // If the GM submitted first, item recognitions must still name its real narrative floor.
   private joinedFloor(head:string,action:string,payload:Json) {
     const join=this.extension.settlement
-    if(action!==join?.confirm || !payload || typeof payload!=='object' || Array.isArray(payload) || typeof payload.decisionId!=='string') return
+    if(action!==join?.confirm) return
+    const key=settlementKey(this.extension,action,payload)
+    if (!key) return
     const row=this.statement(`${runPath}
-      SELECT f.id FROM floors f JOIN lineage l ON l.id=f.checkpointId WHERE f.action=? AND json_extract(f.input,'$.decisionId')=? ORDER BY l.depth LIMIT 1`).get(head,join.submit,payload.decisionId)
+      SELECT f.id FROM floors f JOIN lineage l ON l.id=f.checkpointId WHERE f.action=? AND CASE WHEN json_type(f.presentation,'$.facts') IS NULL THEN json_extract(f.input,'$.decisionId')
+        ELSE json_extract(f.presentation,'$.facts.settlement.decisionId') END=? ORDER BY l.depth LIMIT 1`).get(head,join.submit,key)
     return row && String(row.id)
   }
   history(sessionId: string) {
@@ -469,12 +472,15 @@ export class Ledger<S> {
     // Only receipts on this head's immutable path may complete an inherited GM floor.
     if(join) {
       const rows=this.statement(`WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
-        SELECT coalesce(json_extract(e.receipt,'$.result.recap'),json_extract(e.receipt,'$.result.sceneRecap')) recap,
-          json_extract(e.receipt,'$.result.settlementFloorId') target
+        SELECT CASE WHEN json_type(e.receipt,'$.facts') IS NULL
+          THEN coalesce(json_extract(e.receipt,'$.result.recap'),json_extract(e.receipt,'$.result.sceneRecap'))
+          ELSE json_extract(e.receipt,'$.facts.recap') END recap,
+          CASE WHEN json_type(e.receipt,'$.facts') IS NULL THEN json_extract(e.receipt,'$.result.settlementFloorId')
+          ELSE json_extract(e.receipt,'$.facts.settlement.sourceFloorId') END target
         FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
         JOIN path ON path.id=json_extract(e.receipt,'$.checkpointId')
         WHERE e.sessionId=? AND e.status='done' AND json_extract(v.data,'$.action')=?
-          AND json_type(e.receipt,'$.result.settlementFloorId')='text'`).all(session.checkpointId,sessionId,join.confirm)
+          AND target IS NOT NULL`).all(session.checkpointId,sessionId,join.confirm)
       for (const row of rows) updates.set(String(row.target),JSON.parse(String(row.recap ?? 'null')))
     }
     const path=this.lineage(session.checkpointId)
@@ -484,21 +490,28 @@ export class Ledger<S> {
       if (!row) return []
       const action = String(row.action)
       const input: Json = JSON.parse(String(row.input))
-      const stored = z.object({ display: floorDisplay, result: wireJson, turns: wireJson.array().optional() })
+      const stored = z.object({ facts:sceneFacts.optional(), display: floorDisplay, result: wireJson, turns: wireJson.array().optional() })
         .parse(JSON.parse(String(row.presentation)))
-      const decision=input && typeof input==='object' && !Array.isArray(input) && typeof input.decisionId==='string' ? input.decisionId : undefined
       const result=stored.result && typeof stored.result==='object' && !Array.isArray(stored.result) ? stored.result : {}
+      const receipt = receiptSchema.parse(JSON.parse(String(row.receipt)))
+      const legacy = stored.facts ? undefined : historicalFacts(input,result,stored.turns,receipt.clientRequestId)
+      const decision = stored.facts?.settlement?.decisionId ?? legacy?.decision
+      const closes = stored.facts?.closes ?? legacy?.closes
+      if (stored.facts) {
+        stored.display.zone = stored.facts.zone && zoneRef.parse(stored.facts.zone)
+        stored.display.eventOrigin = stored.facts.eventOrigin
+      }
       // Older releases recorded the two halves as separate floors. Read their committed delta in place.
       const oldLines=stored.display.summary ?? []
       const prefix=join?.legacyQuotePrefix
       const shot=prefix && oldLines.find(line=>line.startsWith(prefix))
       const historical = shot && prefix ? {quote:shot.slice(prefix.length),changes:oldLines.filter(line=>line!==shot)} : undefined
       if(action===join?.confirm && decision && historical) legacyJoins.set(decision,historical)
-      const published = recapSchema.safeParse(result.recap)
+      const published = recapSchema.safeParse(stored.facts ? stored.facts.recap ?? updates.get(String(row.id)) : result.recap)
       const isSettlement = (action===join?.submit || action===join?.localSubmit) && !!decision
       const recapTool = this.extension.actionPolicies?.[action]?.recapTool ?? (isSettlement ? action : undefined)
-      const isPending = isSettlement && result.awaitingConfirmation===true && !updates.has(String(row.id))
-      const archived = isSettlement
+      const isPending = isSettlement && (stored.facts?.settlement?.pending ?? legacy?.pending) && !updates.has(String(row.id))
+      const archived = stored.facts ? undefined : isSettlement
         ? updates.get(String(row.id)) ?? legacyJoins.get(decision!) ?? result.recap ?? result.sceneRecap ?? historical
         : result.recap
       const recap = isPending ? undefined : published.success ? published.data
@@ -506,9 +519,8 @@ export class Ledger<S> {
           archived, isSettlement ? '场后复盘' : stored.display.label, result.episodes ?? result.tracks, isSettlement ? [] : oldLines,
         ) : undefined
       if (isSettlement) legacyJoins.delete(decision!)
-      const receipt = receiptSchema.parse(JSON.parse(String(row.receipt)))
       // An old option index addresses choices in the input checkpoint, never today's scene.
-      if (!stored.display.playerOrigin && p.parent) {
+      if (legacy && !stored.display.playerOrigin && p.parent) {
         const player = this.describe(String(p.parent), {action, payload: input, clientRequestId: receipt.clientRequestId})
         if (player) Object.assign(stored.display, {playerOrigin: player.playerOrigin, text: player.text})
       }
@@ -538,7 +550,7 @@ export class Ledger<S> {
         outputs.push({scope: 'scene', text: stored.display.response})
       return [{
         id: String(row.id), checkpointId: String(p.id), canFork: this.canRestore(String(p.id)),
-        action, input, presentation: {...stored, outputs, pages, ...(recap && {recap}),
+        action, input, presentation: {...stored, closes, settlementFor:isSettlement ? decision : undefined, outputs, pages, ...(recap && {recap}),
           ...(recapSource && {recapSource}), ...(appliedChanges && {appliedChanges})}, receipt,
         evidence,
       }]
@@ -610,7 +622,7 @@ export class Ledger<S> {
     if (operation==='retry') {
       if (row.branchId!==initial.branchId || !['failed','cancelled'].includes(String(row.status)) || this.extension.stateOnlyActions?.includes(action)) return reject('INVALID_ACTION')
       const pending=this.extension.agent?.pending?.(this.readCheckpoint(initial.checkpointId))
-      const background = action===this.extension.settlement?.submit && pending?.decisionId === record(payload)?.decisionId
+      const background = action===this.extension.settlement?.submit && pending && pending.decisionId === settlementKey(this.extension,action,payload)
       const saved=this.lookup(scope,scope.branchId,scope.clientRequestId)
       if (saved) return {receipt:saved,snapshot:this.view(scope.sessionId)}
       this.checkHead(scope,scope.expectedCheckpointId)
@@ -685,7 +697,8 @@ export class Ledger<S> {
       const head = this.current(c).checkpointId
       if (head === c.expectedCheckpointId || this.lineage(head).some(p => p.id === c.expectedCheckpointId))
         return this.describe(c.expectedCheckpointId, c)
-    })
+    }, c.action===this.extension.settlement?.submit || c.action===this.extension.settlement?.localSubmit
+      ? settlementKey(this.extension,c.action,c.payload) : undefined)
     if ('replayed' in ticket) return {receipt:ticket,snapshot:this.view(c.sessionId)}
     const key=c.sessionId+'/'+c.branchId
     const controller=new AbortController()
@@ -733,7 +746,7 @@ export class Ledger<S> {
     const first=this.statement(`SELECT v.data FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
       WHERE e.sessionId=? AND e.branchId=? AND e.clientRequestId=?`).get(s.sessionId,s.branchId,clientRequestId)
     const expectedCheckpointId=first?String(JSON.parse(String(first.data)).expectedCheckpointId):s.checkpointId
-    const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:{decisionId:next.decisionId}}
+    const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:next.payload ?? {decisionId:next.decisionId}}
     void this.start(c,true).then(() => this.jobs.delete(key), error => {
       this.jobs.delete(key)
       if (!this.db.isOpen || !this.statement("SELECT 1 FROM sessions WHERE id=? AND archivedAt IS NULL").get(s.sessionId)) return
@@ -756,8 +769,8 @@ export class Ledger<S> {
     controller.signal.throwIfAborted()
     if (!models && this.extension.requiresModels?.includes(c.action)) return reject('UNAVAILABLE')
     const n=this.extension.agent
-    const id = n?.joinedActions?.includes(c.action) && c.payload && typeof c.payload==='object' &&
-      !Array.isArray(c.payload) && typeof c.payload.decisionId==='string' ? c.payload.decisionId : undefined
+    const id = n?.joinedActions?.includes(c.action) ? settlementKey(this.extension,c.action,c.payload) : undefined
+    if (n?.joinedActions?.includes(c.action) && !id) return reject('INVALID_ACTION')
     const join = id ? (s:S)=> n?.decision?.(s)===id : undefined
     if (head!==c.expectedCheckpointId && (!join || !this.inCurrentRun(head,c.expectedCheckpointId) ||
       !join(this.readCheckpoint(head)) || !join(this.readCheckpoint(c.expectedCheckpointId)))) return reject('HEAD_STALE')
@@ -816,6 +829,7 @@ export class Ledger<S> {
       const executionId = ticket.executionId
       let checkpointId = head,
         floorId: string | null = null
+      let facts:ReturnType<typeof commitFacts<S>>
       if (control || outcome?.kind === 'reset') {
         const p = z
           .object({ sourceCheckpointId: z.string().optional(), branchId: z.string().optional() })
@@ -853,11 +867,12 @@ export class Ledger<S> {
           outcome.state,
           outcome.display?.label ?? c.action,
         )
-        if (!this.extension.stateOnlyActions?.includes(c.action)) {
-          floorId = staged?.floorId ?? reservedFloor ?? randomUUID()
+        if (!this.extension.stateOnlyActions?.includes(c.action)) floorId = staged?.floorId ?? reservedFloor ?? randomUUID()
+        facts=commitFacts(this.extension,state,outcome,c.action,c.payload,floorId,sourceFloor)
+        if (floorId) {
           this.statement('INSERT INTO floors(id,branchId,checkpointId,action,input,presentation,executionId) VALUES(?,?,?,?,?,?,?)')
             .run(floorId,c.branchId,checkpointId,c.action,canonical(c.payload),
-              JSON.stringify({display:{label:c.action,...outcome.display,...ticket.player},result:outcome.result,
+              JSON.stringify({facts,display:{label:c.action,...outcome.display,...ticket.player},result:outcome.result,
                 ...(staged?.presentations.length && {turns:staged.presentations})}),executionId)
         }
         const read = this.extension.agent?.stateVfs
@@ -887,6 +902,7 @@ export class Ledger<S> {
         floorId,
         replayed: false,
         result: outcome?.result ?? null,
+        ...(facts && {facts}),
         ...(staged?.publicReplies.length && {publicReplies: staged.publicReplies}),
       }
       const event=this.journal.finish(ticket,'done',wire(receipt),receipt)

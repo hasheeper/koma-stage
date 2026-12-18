@@ -1,16 +1,13 @@
 <script setup lang="ts">
+import { actorName } from './stream'
 import type { WriterPage } from '@koma/protocol'
 const props = defineProps<{ page: WriterPage; speakers: Record<string, string> }>()
-function actor(id?: string) {
-  const name = id && (props.speakers[id] ?? id)
-  return name === '旁白' ? undefined : name
-}
 </script>
 
 <template>
   <div class="writer-page">
-    <p v-for="(block,i) in page.blocks" :key="i" class="beat" :class="{ narrative: !actor(block.speaker) }">
-      <span v-if="actor(block.speaker) && (i === 0 || block.speaker !== page.blocks[i-1].speaker)" class="by">{{ actor(block.speaker) }}</span><span class="line">{{ block.text }}</span>
+    <p v-for="(block,i) in page.blocks" :key="i" class="beat" :class="{ narrative: !actorName(block,props.speakers) }">
+      <span v-if="actorName(block,props.speakers) && (i === 0 || block.speaker !== page.blocks[i-1].speaker)" class="by">{{ actorName(block,props.speakers) }}</span><span class="line">{{ block.text }}</span>
     </p>
   </div>
 </template>

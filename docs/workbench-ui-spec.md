@@ -1,7 +1,7 @@
 # Koma Stage 工作台与 Agent 界面规范（v0.9 · 蓝宝石背透与宪章对齐）
 
 > **最高宪章**：本文视觉结构与交互细则一律服从 [Koma Stage 叙事微内核设计哲学与交互宪章（v1.0 定稿）](design-philosophy.md)。启动器与分支图 1:1 物理复用 RP `a262cfc` 源码样式与布局常量；抽屉、主区导演流与连贯小酒馆子区 1:1 物理复用 Koma Image `d057965` 的 ASK 组件结构与三档字号层级。  
-> **版本状态**（2026-12-11，同步 `0.5.7` 实码）：主区唯一入口卡、单激活小酒馆子区、StageDeck 三页签与 Obsidian 风格多世界书树、事后分幕归档卡、左缘轮次时间轴（`StageTimeline.vue`）、`playerOrigin` 来源标识与全局模型中心均已落码；启动器大厅与多会话切换正待接入正式 `App.vue`。[架构总纲](architecture.md) · [历史看稿勘探](archive/koma-stage-frontend-style-audit.md) · [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)
+> **版本状态**（2026-12-18，同步 `0.5.15` 实码）：主区唯一入口卡、单激活小酒馆子区、StageDeck 三页签与 Obsidian 风格多世界书树、事后分幕归档卡、左缘轮次时间轴（`StageTimeline.vue`）、`playerOrigin` 来源标识与全局模型中心均已落码；启动器与会话切换已接入。归档卡分列 GM 提案和守门后的生效差分，原文翻面分列模型返回与含预填的采用稿。[架构总纲](architecture.md) · [历史看稿勘探](archive/koma-stage-frontend-style-audit.md) · [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)
 
 ---
 
@@ -140,6 +140,8 @@ Koma Stage 的主窗就是这块表：
 | [StageStatusBar.vue](../packages/workbench/src/StageStatusBar.vue) / [StageModelPicker.vue](../packages/workbench/src/StageModelPicker.vue) / [StageModelSettings.vue](../packages/workbench/src/StageModelSettings.vue) | 底栏单行模型快选、活跃执行停止键与 RP 风格全局模型中心 |
 
 ### 2.6 五项交付否决条件（与宪章 §六 一一对齐）
+
+检查器允许在检查点控件下使用透明 `select`，并用 `details` 展开原始字段。保留可见焦点、键盘操作和有意义的无障碍名称。
 
 1. 正文上方出现常驻原生 `select`、大号表单按钮栏，或手搓山寨 UI。
 2. 用默认收起的 `<details>` 藏起正文，或每调一次 Writer 就在主区生成一个切碎的孤立子区盒子。

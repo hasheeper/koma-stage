@@ -87,3 +87,38 @@ it.each(['native','text_compat'] as const)('keeps the four Lens modes local to t
     expect(ledger.blame('local',id)).toEqual([])
   } finally {db.close()}
 },20000)
+
+it('refuses suppress on the carried instance and keeps the two viewpoints in the actual Writer request',async()=>{
+  const {extension,info,samples}=await loadApp(root)
+  const engine=await runtime('engine-v3')
+  const game=engine.soloOuting(engine.startNewRun(),'street')
+  const pudding=game.run.items[0]
+  const other={id:'dining-spoon',templateId:'silver-spoon',name:'甜食铺的小银勺',kind:'touch',room:'dining',tags:['spoon'],at:[0,0,0]}
+  const path='/items/'+encodeURIComponent(pudding.id)
+  const suppress=(id:string)=>({target:'path',id,mode:'suppress'})
+  const initial=extension.apply({game,prologueSeen:true},'enterScene',{room:'dining',itemId:pudding.id},'arrival').state as {game:typeof game,zone:ZoneState}
+  initial.game.run.items=[pudding,other]
+  initial.zone.lens=[suppress(path) as LensEntry] // A save from before presented items became mandatory.
+  const db=database(':memory:')
+  let step=0,writer=''
+  const models=mockModels(async()=>{
+    const id=[path,'/items/'+other.id][step++]
+    const toolName=id ? 'curate_scene_context' : 'run_writer'
+    const input=id ? {entries:[suppress(id)]} : samples.gm.openScene.input
+    return response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(input)}])
+  },async args=>{
+    writer=JSON.stringify(args.prompt)
+    return response([{type:'text',text:samples.writer.opening}])
+  })
+  try {
+    const ledger=new Ledger(db,extension,info.release,models)
+    const start=ledger.mount('local','carried',initial)
+    const {receipt}=await ledger.execute({...start,action:'openScene',payload:{},expectedCheckpointId:start.checkpointId,clientRequestId:'question'})
+    const results=ledger.journal.events(receipt.executionId).filter(e=>e.kind==='tool_result')
+    expect(results[0].data).toMatchObject({value:{accepted:false,unavailable:path}})
+    expect(results[1].data).toMatchObject({value:{accepted:true}})
+    expect(writer).toMatch(/亲手带进房递到露缇面前的是「法叶街的焦糖布丁」[\s\S]*露缇此刻尚未认识/)
+    expect(writer).toContain('浅杯里琥珀色的一层')
+    expect(writer).not.toMatch(/caramel-cup|silver-spoon|小银勺/)
+  } finally {db.close()}
+})

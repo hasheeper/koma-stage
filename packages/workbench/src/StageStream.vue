@@ -41,7 +41,7 @@ function revealTouch(event:PointerEvent, id:string) {
   touched.value = touched.value===id ? undefined : id
 }
 const groups = computed(() => compactGroups(visibleTurns.value))
-const isOpening = (t:Turn) => props.inZone && (t.entry || props.vocabulary.actions[t.action]?.entryAction)
+const isOpening = (t:Turn) => props.inZone && (t.entry || props.vocabulary.execution.policies[t.action]?.entryAction)
 
 function placeActionTip(event:Event) {
   const button=event.target instanceof Element ? event.target.closest<HTMLElement>('.icon-action') : null

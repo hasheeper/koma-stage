@@ -3,17 +3,20 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync,renameSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {gmLoreCandidates,type ExecutionEvent} from '@koma/protocol'
-import {zoneFixture} from '../../../tests/zone-fixture'
+import {hearingFixture} from '../../../tests/hearing-fixture'
 
 it('mounts, edits, moves, disables and removes a Markdown book in one running host',async()=>{
   const dataDir=mkdtempSync(join(tmpdir(),'stage-books-'))
-  const {ledger,issue,first,db}=await zoneFixture({dataDir})
-  const shelf=join(dataDir,'lorebooks','lutie'), book=join(shelf,'harbour'), dir=join(book,'港区','旧灯塔')
+  const {ledger,issue,dispose}=await hearingFixture({dataDir})
+  ledger.mount('local','trial')
+  const first=await issue('convene')
+  await issue('question')
+  const shelf=join(dataDir,'lorebooks','hearing'), book=join(shelf,'harbour'), dir=join(book,'港区','旧灯塔')
   const page=()=>ledger.history('local')[0].presentation.pages[0]
   const read=()=>ledger.extension.readLoreCatalog!()
   const branch=()=>issue('fork',{sourceCheckpointId:first.receipt.checkpointId})
-  const respond=()=>issue('respondDining',{pick:{kind:'custom',text:'港雾'}})
-  const prefix='---\nid: light\nactivation: conditional\nslot: world_lore_before\nmatch:\n  place: [living, dining]\n  cycle: 2\n---\n'
+  const respond=()=>issue('question')
+  const prefix='---\nid: light\nactivation: conditional\nslot: world_lore_before\nmatch:\n  place: [court, recess]\n---\n'
   try {
     const bundled = read().map(book => book.bookId)
     expect(page().loreBooks!.map(book => book.bookId)).toEqual(bundled)
@@ -50,5 +53,5 @@ it('mounts, edits, moves, disables and removes a Markdown book in one running ho
     expect(read().map(book => book.bookId)).toEqual(bundled)
     await issue('switch',{branchId:oldBranch})
     expect(page()).toEqual(oldPage)
-  } finally {db.close();rmSync(dataDir,{recursive:true,force:true})}
+  } finally {await dispose();rmSync(dataDir,{recursive:true,force:true})}
 })

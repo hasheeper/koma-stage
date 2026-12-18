@@ -1,7 +1,7 @@
-# Koma Stage · 立项与核心架构总纲（v2.1 · 0.5.7 基线定案）
+# Koma Stage · 立项与核心架构总纲（v2.1 · 0.5.15 基线定案）
 
 > **最高宪章**：本文所有设计原则、交互红线与演进方向一律服从 [Koma Stage 叙事微内核设计哲学与交互宪章（v1.0 定稿）](design-philosophy.md)。  
-> **当前实码基线**（2026-12-11，`1da6d1b`）：`@koma/protocol` **0.5.7**、八表 SQLite WAL 账本、三车道主代理循环、单激活连贯子区、原生 `sequence[]` 预设编译器、多世界书加载与外挂、全局模型中心与事后分幕结算均已落盘；大厅启动器与多会话目录见 §6.2 规划，标杆作品接入与剩余进度见 [Lutie 适配方案](../../project-lutie/docs/hosted/lutie-adapter.md) 与 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。  
+> **当前实码基线**（2026-12-18）：`@koma/protocol` **0.5.15**、十四表 SQLite WAL 账本、三车道主代理循环、单激活连贯子区、原生 `sequence[]` 预设编译器、多世界书加载与外挂、全局模型中心与事后分幕结算均已落盘；大厅与会话目录见 §6.2，标杆作品接入与剩余进度见 [Lutie 适配方案](../../project-lutie/docs/hosted/lutie-adapter.md) 与 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。
 > **定位**：本地优先、白盒可追溯的 **AI 互动叙事与全栈游戏微内核工作台**，与 `Koma Image`、`Koma Rig/Live` 并列为 Koma 创作套件第三极。
 
 > [!IMPORTANT]
@@ -173,9 +173,9 @@ flowchart LR
 
 模型可见推理、工具参数与结果、导演 brief、原始正文 `rawText` 与格式修复均属 Trace，按 `executionId + seq`（同执行内以 `toolCallId` 关联）落盘并原位刷新在进度行，游戏 head 增量为 0。游戏正文、cue 与事后分幕结算必须通过确定性验收并原子落盘楼层与检查点后才向前端发布；失败或取消定格原轮并留真实错误栈，不产生新检查点。
 
-### 4.2 现行八表 SQLite WAL 账本与分幕索引演进
+### 4.2 现行十四表 SQLite WAL 账本与分幕索引演进
 
-本地 Server 是唯一写入者，使用 Node 26 内置 `node:sqlite`（`DatabaseSync`）、显式 DDL、预编译语句、WAL 与外键。检查点状态只生成一次规范键序 JSON，原串入库并对其 UTF-8 字节算 SHA-256。现行 DDL 共 **8 张表**（0.4.0 七表 + `branch_public_reads`），单激活子区与场记/点亮世界书随不可变检查点与楼层谱系隔离存储，避免共享可变表污染分支；后续演进补建 `sub_episodes` 检索索引表。[现行 DDL](../packages/server/src/database.ts) · [账本事务](../packages/server/src/ledger.ts)
+本地 Server 是唯一写入者，使用 Node 26 内置 `node:sqlite`（`DatabaseSync`）、显式 DDL、预编译语句、WAL 与外键。检查点状态只生成一次规范键序 JSON，原串入库并对其 UTF-8 字节算 SHA-256。现行 DDL 共 **14 张表**，单激活子区与场记/点亮世界书随不可变检查点与楼层谱系隔离存储，避免共享可变表污染分支。[现行 DDL](../packages/server/src/database.ts) · [账本事务](../packages/server/src/ledger.ts)
 
 | 表 | 保存什么 | 约束与用途 |
 | --- | --- | --- |
@@ -187,7 +187,11 @@ flowchart LR
 | `execution_events` | `executions` 的追加明细（序号、时间、代际、类型、数据） | 先持久化再推送 SSE，覆盖工具调用、SDK 最终 `messages[]`、预填与修复记录。 |
 | `branch_public_reads` | 分支维度已发布的只读 Agent 答复（`scope: 'agent'`） | 随分支谱系继承，只读答复不推进游戏 head。 |
 | `summaries` | 覆盖终点 `coveredThroughCheckpointId`、`perspectiveScope`、摘要版本与内容 | 可独立重试，沿本支谱系继承可达终点；消费粒度与分事件平权。 |
-| `sub_episodes` *(演进索引)* | `subEpisodeId`、`zoneId`、`[startTurn, endTurn]`、留影摘要、生效变更与覆盖检查点 | 让长聊切出的分事件与独立短场景在检索（`recall_snapshots`）与折叠中 100% 原子平权。 |
+| `episodes` 与 `episode_mutations` | 分幕、首末楼层、GM 来源、路径与变更 | 同一谱系的连续真实轮次覆盖全场，确认和提交两方齐备时原子发布。 |
+| `gm_turns`、`gm_joins` 与 `gm_anchors` | 已执行的 GM 对话、汇合记录与压缩锚点 | 以检查点限定可见范围，支持回放和分叉。 |
+| `save_slots` | 版本化手动槽 | 大厅与游戏内存档共用，读取历史检查点时创建分支。 |
+
+`InspectorStyle` 决定措辞与可见性。Server 按作品的 `floorActions`、`stateOnlyActions`、`settlement` 与 `actionPolicies` 执行。入场把预分配的楼层 ID 绑定为子区 ID，进轮和离场逐次验证前后状态。楼层和回执冻结 `facts`。结算半边记录决定 ID、提交方、是否待汇合及提交来源楼层。旧楼层由历史读取器适配。自动事件用 `eventOrigin`，玩家手势和文字用 `playerOrigin`。正文用 `ReadingBlock.role` 区分角色与旁白。[事实校验](../packages/server/src/scene-facts.ts) · [独立作品](../tests/hearing/server.ts)
 
 ### 4.3 六条内核硬规则
 
@@ -273,10 +277,10 @@ flowchart LR
 | 子包 | 职责 |
 | --- | --- |
 | `packages/protocol` | TypeScript + Zod。导出桥接协议、Manifest、`defineKomaApp`、原生预设编译器、多世界书加载/投影与 `recap` 分幕契约；浏览器入口零 Node 依赖。 |
-| `packages/server` | Hono + `@hono/node-server` + Node 26 `DatabaseSync`。持有八表账本、包加载与 SHA-256 校验、世界书库、全局模型仓、SSE 推送与取消信号。 |
+| `packages/server` | Hono + `@hono/node-server` + Node 26 `DatabaseSync`。持有十四表账本、包加载与 SHA-256 校验、世界书库、全局模型仓、SSE 推送与取消信号。 |
 | `packages/workbench` | Vue 3 + Vite + 原生 CSS Tokens。承载全视口游戏底座、黑曜石抽屉、StageDeck、分幕卡片、模型中心与（待接入的）启动器大厅。 |
 
-### 6.2 全局模型中心（已落地）与启动器接口（规划切片③④）
+### 6.2 全局模型中心与启动器接口
 
 **全局模型中心（已落地）**：宿主独占供应商池与密钥，存放在实例数据根 `settings/models.json`（POSIX `0700/0600` 原子替换），跨作品/会话/分支共享，不随存档回滚。执行受理时冻结模式、修订号与私有绑定，单次执行内的委派与修复不换源；留证只记公开的 `providerId / protocol / modelId`，严禁任何接口、日志、SSE 或检查点泄漏明文 Key。[配置仓](../packages/server/src/model-settings.ts) · [HTTP 接口](../packages/server/src/http.ts)
 
@@ -284,11 +288,11 @@ flowchart LR
 | --- | --- |
 | `GET /api/settings/models` | 返回 `{ revision, mode, providers[], slots }`（`Cache-Control: no-store`）；供应商只公开 `hasApiKey` 与脱敏尾号。 |
 | `PUT /api/settings/models` | 带 `expectedRevision` 原子校验并保存；Key 留空保持原值；Live 须配齐 GM 与 Writer，Fast 可空（缺省走 Writer）。 |
-| `POST /api/settings/models/test` | 服务端按已存绑定或草稿发**一次**最小文本探测（无工具、禁重试），不落账本与配置。 |
+| `POST /api/settings/models/test` | 服务端按已存绑定或草稿探测。GM 验证原生或文本工具交付，Writer 与 Fast 验证文本响应，不落账本与配置。 |
 | `POST /api/settings/models/discover` | 服务端拉取 `{baseUrl}/models` 候选列表，失败保留手动填写。 |
 
-**启动器与多会话目录（待实施切片③④）**：
+**启动器与多会话目录（已落地）**：
 - `GET /api/apps`：扫描本地作品根，校验 Manifest 与哈希，不执行扩展 JS，返回标题、封面、版本与可用状态（区分开发 `--surface` 挂载与独立发行包）。
-- `GET /api/apps/:appId/sessions` & `POST / PATCH / DELETE /api/sessions`：多会话与分支目录、改名、逻辑删除（继承历史仍可读），通过可选 `projectSaveSummary(state)` 提供轻量 Cycle/切面/地点摘要。
-- `GET /api/sessions/:sid/branches/:bid/checkpoints` & `POST .../forks`：按需加载检查点并显式分叉（读 head 挂原支，读非 head 历史点才建支）。
+- `GET /api/sessions` & `POST / PATCH / DELETE /api/sessions`：多会话与分支目录、改名、逻辑删除（继承历史仍可读），通过可选 `projectSaveSummary(state)` 提供轻量 Cycle/切面/地点摘要。
+- `GET /api/sessions/:sid/branches/:bid/checkpoints` 与 `POST /api/folio`：按需加载检查点并显式分叉（读 head 挂原支，读非 head 历史点才建支）。
 - 会话级运行路由与 `init.entryIntent: 'title' | 'resume'` + 安全卸载接口：增量迁移现有 WAL 数据库，保留 `local` 历史字节与哈希，完整验收与剩余排期统一维护在 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。

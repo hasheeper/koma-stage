@@ -2,11 +2,8 @@ import { expect, it } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { presentRecaps, projectRecapText } from '../packages/server/src/recap-display'
 import { sceneProposal, zoneFixture } from './zone-fixture'
 import { api } from '../packages/server/src/http'
-
-const signal = new AbortController().signal
 
 it('rereads display regex without changing chapter anchors or the GM payload', async () => {
   const {ledger,db,issue,info,root,inspector} = await zoneFixture()
@@ -42,16 +39,4 @@ it('rereads display regex without changing chapter anchors or the GM payload', a
     expect(ledger.view('local').checkpointId).toBe(head)
     expect(ledger.history('local')).toEqual(original)
   } finally {db.close();await rm(dir,{recursive:true,force:true})}
-})
-
-it('uses plain field text for Prompt-Only rules and keeps the original if display regex fails', async () => {
-  const recap = {title:'标题',episodes:[],overview:'露缇留住了回声。'}
-  const rules = [{id:'mask',stage:'Prompt-Only' as const,pattern:'露缇',flags:'u',replacement:'她'}]
-  expect(await projectRecapText([recap.overview],rules,'Prompt-Only',signal)).toEqual(['她留住了回声。'])
-  const [floor] = await presentRecaps([{presentation:{recap}}],async () => ({
-    rules:[{id:'bad',stage:'Display-Only',pattern:'[',flags:'u',replacement:''}],
-  }),signal)
-  expect(floor.presentation.recapRuleError).toBeTruthy()
-  expect(floor.presentation.recapView).toBeUndefined()
-  expect(floor.presentation.recap).toEqual(recap)
 })

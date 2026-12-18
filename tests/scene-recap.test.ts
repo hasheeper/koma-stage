@@ -88,12 +88,12 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
 
     const old = JSON.stringify({quote:'旧版留影',note:'旧版小结',changes:['信物 · 白瓷杯']})
     const settlementFloor = submit()!
-    db.prepare(`UPDATE floors SET presentation=json_set(json_remove(presentation,'$.result.recap'),
+    db.prepare(`UPDATE floors SET presentation=json_set(json_remove(presentation,'$.facts','$.result.recap'),
       '$.result.tracks',json_extract(presentation,'$.result.recap.episodes')) WHERE id=?`).run(settlementFloor.id)
     if (confirmFirst) {
       db.prepare("UPDATE floors SET presentation=json_set(presentation,'$.result.sceneRecap',json(?)) WHERE id=?").run(old,settlementFloor.id)
     } else {
-      db.prepare(`UPDATE executions SET receipt=json_set(json_remove(receipt,'$.result.recap'),'$.result.sceneRecap',json(?))
+      db.prepare(`UPDATE executions SET receipt=json_set(json_remove(receipt,'$.facts','$.result.recap'),'$.result.sceneRecap',json(?))
         WHERE json_extract(receipt,'$.result.settlementFloorId')=?`).run(old,settlementFloor.id)
     }
     expect(submit()?.presentation.recap?.overview).toContain('旧版留影')

@@ -113,9 +113,9 @@ export function sources<S>(db:DatabaseSync,agent:AgentExtension<S>,head:string,a
   // but its performed Writer result is already present in the replayed tool messages.
   const rows=db.prepare(`${runPath}
     SELECT l.id,f.action,f.input,t.turn,
-      json_extract(f.presentation,'$.display') AS display,
-      json_extract(f.presentation,'$.result.recap.title') AS title,
-      json_extract(f.presentation,'$.result.recap.overview') AS overview,
+      json_extract(f.presentation,'$.display') AS display, json_extract(f.presentation,'$.facts') AS facts,
+      CASE WHEN json_type(f.presentation,'$.facts') IS NULL THEN json_extract(f.presentation,'$.result.recap.title') ELSE json_extract(f.presentation,'$.facts.recap.title') END AS title,
+      CASE WHEN json_type(f.presentation,'$.facts') IS NULL THEN json_extract(f.presentation,'$.result.recap.overview') ELSE json_extract(f.presentation,'$.facts.recap.overview') END AS overview,
       (SELECT json_group_array(v.value->'$.value') FROM json_each(f.presentation,'$.turns') v) AS outputs,
       (SELECT json_group_array(json_object('source',source,'sourceId',sourceId,'path',path,'op',op,
         'payload',json(payload)) ORDER BY ordinal) FROM episode_mutations WHERE checkpointId=l.id) AS changes,
@@ -136,10 +136,11 @@ export function sources<S>(db:DatabaseSync,agent:AgentExtension<S>,head:string,a
       const display=JSON.parse(String(row.display))
       if (row.action) item.action=String(row.action)
       if (row.title) item.recap=wire({title:row.title,overview:row.overview})
-      if (display?.eventOrigin) item.eventOrigin=display.eventOrigin
+      const facts=JSON.parse(String(row.facts)) ?? display
+      if (facts?.eventOrigin) item.eventOrigin=facts.eventOrigin
       if (display?.playerOrigin) item.player={text:display.text,playerOrigin:display.playerOrigin}
       else if (row.input && row.input!=='{}') item.input=JSON.parse(String(row.input))
-      if (display?.zone) item.zone=display.zone
+      if (facts?.zone) item.zone=facts.zone
       const outputs:Json[]=JSON.parse(String(row.outputs))
       if (outputs.length) item.performance=outputs.map(value=>agent.projectPerformance?.(value) ?? value)
       else if (display?.summary) item.performance=display.summary

@@ -1,6 +1,7 @@
+import {validatePolicies} from './scene-facts'
 import {readLoreBooks} from '@koma/protocol/lore-files'
 import { sampleOutputs } from './mock-models'
-import { inspectorStyle } from './inspector'
+import { inspectorConfig, inspectorStyle } from './inspector'
 import { readFile, realpath } from 'node:fs/promises'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -36,6 +37,9 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
     ['initial', 'projectView', 'apply'].some((k) => typeof extension[k] !== 'function')
   )
     throw new Error('作品 SDK 不匹配')
+  if (extension.agent?.joinedActions?.length && (!extension.settlement || !extension.stateOnlyActions))
+    throw Error('场景作品需要声明 settlement 和 stateOnlyActions，请升级作品包')
+  validatePolicies(extension)
   const loreRoot=options.loreRoot ?? (info.entries.lorebooks && await inside(root,info.entries.lorebooks))
   const auxiliaryRoot=options.dataDir && resolve(options.dataDir,'lorebooks',info.appId)
   const vocabulary=inspectorStyle.parse(inspector ?? {})
@@ -43,5 +47,8 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
     ...extension,
     readLoreCatalog:()=>readLoreBooks(loreRoot,auxiliaryRoot),
   }
-  return { info, samples:sampleOutputs.parse(modelSamples ?? {}), inspector:vocabulary, extension:loaded }
+  // Pre-0.5.15 packages explicitly reserved this internal mutation.
+  if (loaded.agent?.sceneLens && !loaded.agent.prepareLens && loaded.internalActions?.includes('curateSceneContext'))
+    loaded.agent = {...loaded.agent,prepareLens:prepared=>({action:'curateSceneContext',payload:null,prepared})}
+  return { info, samples:sampleOutputs.parse(modelSamples ?? {}), inspector:inspectorConfig(vocabulary,loaded), extension:loaded }
 }
