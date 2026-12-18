@@ -49,7 +49,12 @@ const {data:detail,failed,retry}=useInspection<ArchiveInspection>(
 )
 const sections=computed(()=>detail.value?.memo?.split(/\n(?=【.+】\s*\n)/).map(text=>{
   const [heading,...body]=text.split('\n')
-  return {heading,body:body.join('\n').trim()}
+  const parts = body.join('\n').trim().split(/(\[\d+\])/).map((text,index)=>{
+    const source = index % 2 ? detail.value?.sources?.[Number(text.slice(1,-1))-1] : undefined
+    const title = source && ['来源 '+text,source.label,source.title].filter(Boolean).join(' · ')
+    return {text,title}
+  })
+  return {heading,parts}
 }))
 function toggle() {
   emit('reading')
@@ -85,7 +90,11 @@ watch([open,detail,section,full],()=>{
         <template v-else>
           <div :id="id+'-memo'" class="memory-memo" :class="{full}" :inert="!full" :tabindex="full?0:-1" aria-label="交接备忘录">
             <div v-for="item in sections" :key="item.heading">
-              <strong>{{ item.heading }}</strong>{{ item.body }}
+              <strong>{{ item.heading }}</strong>
+              <template v-for="(part,i) in item.parts" :key="i">
+                <abbr v-if="part.title" :title="part.title">{{ part.text }}</abbr>
+                <template v-else>{{ part.text }}</template>
+              </template>
             </div>
           </div>
           <button class="memory-more" type="button" :aria-expanded="full" :aria-controls="id+'-memo'" @click="full=!full">
@@ -150,6 +159,7 @@ watch([open,detail,section,full],()=>{
 }
 @media (prefers-reduced-motion: reduce) { .memory-chevron { transition: none; } }
 .memory-memo { white-space:pre-wrap; }
+.memory-memo abbr { color:var(--stage-amber); font-size:12px; text-decoration:none; cursor:help; white-space:nowrap }
 .memory-memo strong {display:block;font-weight:500;color:var(--fg)}
 .memory-memo > div+div {margin-top:8px}
 /* Same metric hierarchy as Koma Image · AskDebug, sized to the inspector column. */

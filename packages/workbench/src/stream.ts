@@ -233,7 +233,10 @@ export function compactGroups(turns: Turn[], breaks?:ReadonlySet<string>) {
   const groups: { id: string; items: Turn[] }[] = []
   for (const t of turns) {
     const prev = groups.at(-1)
-    if (prev && !breaks?.has(t.id) && t.compact && prev.items[0].compact === t.compact && prev.items[0].branch === t.branch)
+    const first = prev?.items[0]
+    // A work can reuse a compact preset for both an unsolicited event and a player's reply.
+    if (first && t.compact && first.compact === t.compact && first.branch === t.branch &&
+        first.action === t.action && first.origin?.method === t.origin?.method && !breaks?.has(t.id))
       prev.items.push(t)
     else groups.push({ id: t.id, items: [t] })
   }

@@ -11,6 +11,15 @@ it('joins only consecutive compact replies on the same branch',() => {
   expect(compactGroups([whisper,{...whisper,id:'next'},scene,whisper,other]).map(g=>g.items.length)).toEqual([2,1,1,1])
 })
 
+it('keeps a player reply accessible after an automatic event using the same compact preset',()=>{
+  const greeting = {id:'event',action:'announce',branch:'main',compact:'short'} as Turn
+  const reply = {...greeting,id:'input',action:'respond',origin:{method:'free_text' as const}}
+  const next = {...reply,id:'next'}
+  const groups = compactGroups([greeting,reply,next])
+  expect(groups.map(g=>g.items.map(t=>t.id))).toEqual([['event'],['input','next']])
+  expect(compactGroups([reply,next],new Set(['next']))).toHaveLength(2)
+})
+
 it('keeps depth insertions between the correct history messages, suffixes under the input and independent output protocol after it',()=>{
   const sequence={kind:'sequence'} as const
   const item=(id:string,placement:SequenceNode['placement']):SequenceNode=>({id,title:id,kind:'text',role:'system',placement,text:id})

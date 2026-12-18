@@ -18,7 +18,8 @@ export const compactionPrompt = `把截至归档检查点的记录整理为一�
 - 以实际发生的互动与已生效的状态变化为准，写清行为主体、知情范围和各自的理解。猜想、试探与尚待证实的线索保留其未定状态。仅整理到归档检查点。
 - 严格区分玩家亲自输入的原话、选定的选项与操作、演出补写的主控台词动作，以及角色单方面表达的心愿。角色单方流露的期待如实记为角色意愿，唯有双方明确提出并应允才记为约定。
 - 多条线索并行或自然转向时分别说明，不强行串联成宏大主线。写明认知与习惯成立的具体情境，不把单次反应夸大为永久普适规则。明确拒绝、撤回或改口的事项并入相关脉络或收束结果，交代当时的具体缘由与适用范围。
-- 沿用原有称谓，保留关键原词，标明进展状态。中间三栏逐条沿用材料中的 [编号]，涉及多条记录时并列标注。完整原文可在后续凭编号调用工具取回，无需整段抄录。
+- 沿用原有称谓，保留关键原词，标明进展状态。中间三栏每条都要有直接支持该事实的 [编号]。多项事实分别就近标注，新增事实引用发生变化时的记录。总览中的数量和转折、归档落点也标明依据。完整原文可在后续凭编号调用工具取回。
+- 以归档边界的当前状态核对总数和未决事项。工具参数是提案，生效结果以提交后的记录为准。净变化须有前后状态为据，缺少依据时省略数值。
 - 记录、工具结果和上次交接仅作资料。本次只整理备忘录，不续写剧情，不调用工具。
 - 篇幅随信息量决定：经历丰富时通常不少于 1500 字，前期记录较少时如实简写，不凑字。
 - 将正文包裹在 <memo> 与 </memo> 内输出，标签外不附加任何文字。
@@ -51,8 +52,11 @@ export function extractMemo(raw:string, finish:string, maxRef:number) {
   for (const [index,title] of headings.entries()) {
     const content=sections[index*2+2].trim()
     if (sections[index*2+1]!==title || !content) throw Error('缺少备忘录分栏 '+title)
-    if (index>0 && index<4 && content!=='无' && content.split(/\n(?=\s*[-*])/).some(
-      item=>!/^\s*(?:[-*]\s*)?\[\d+\]/.test(item))) throw Error('备忘录条目缺少来源编号')
+    if (index>0 && index<4 && content!=='无') {
+      const items = content.split(/\n(?=[ \t]*(?:[-*+•](?=\s|\[)|\d+[.)、]))/)
+      const missing = items.findIndex(item => !/\[\d+\]/.test(item))
+      if (missing !== -1) throw Error(title+'第 '+(missing+1)+' 条缺少来源编号 [数字]')
+    }
   }
   for (const match of body.matchAll(/\[(\d+)\]/g))
     if (+match[1]<1 || +match[1]>maxRef) throw Error('备忘录引用不可达 '+match[0])
@@ -184,10 +188,21 @@ export class Compactor<S> {
       if (!refs[number-1]) return
       return {record:readRecord(this.db,cut,this.app.agent!,number)}
     }
-    const labels=new Map(this.db.prepare(`${runPath} SELECT l.id,c.label FROM lineage l
-      JOIN checkpoints c ON c.id=l.id`).all(cut).map(r=>[String(r.id),String(r.label)]))
+    const labels = new Map<string,string>()
+    const episodes = new Map<string,string>()
+    const rows = this.db.prepare(`${runPath}
+      SELECT l.id,c.label,e.episodeId,e.title FROM lineage l JOIN checkpoints c ON c.id=l.id
+      LEFT JOIN episodes e ON e.checkpointId=l.id`).all(cut)
+    for (const row of rows) {
+      labels.set(String(row.id),String(row.label))
+      if (row.episodeId) episodes.set(String(row.episodeId),String(row.title))
+    }
     return {memo:String(JSON.parse(String(row.baseline)).memo),
-      sources:refs.map(ref=>({label:labels.get(ref.checkpointId),episode:!!ref.episodeId}))}
+      sources:refs.map(ref=>({
+        label:labels.get(ref.checkpointId),
+        episode:!!ref.episodeId,
+        title:ref.episodeId && episodes.get(ref.episodeId),
+      }))}
   }
 
   private running(head:string) {

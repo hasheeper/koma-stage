@@ -33,6 +33,10 @@ it('keeps RFC and runtime identical and rejects partial, fabricated or malformed
     memo(1).replace('[1]','[2]'),memo(1).replace('[1]',''),memo(1).replace('归档落点','进展')])
     expect(()=>extractMemo(invalid,'stop',1)).toThrow()
   expect(()=>extractMemo(memo(1),'length',1)).toThrow()
+  const cited = memo(1).replace('[1] 已发出申请。','已发出申请。[1]')
+  expect(extractMemo(cited,'stop',1)).toContain('已发出申请。[1]')
+  const missing = cited.replace('等待答复。','等待答复。\n- 另有一项。')
+  expect(()=>extractMemo(missing,'stop',1)).toThrow('【待承接事项】第 2 条缺少来源编号')
 })
 
 type Request=Parameters<MockLanguageModelV3['doGenerate']>[0]
