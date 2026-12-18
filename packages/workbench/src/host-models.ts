@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue'
 import type { client } from './surface'
-import type { PublicSettings, SettingsInput, Connection, Slots, CallTuning } from '@koma/server/settings'
+import type { PublicSettings, SettingsInput, Connection, Slots, ProbeOptions } from '@koma/server/settings'
 export type { PublicSettings, SettingsInput, Connection, Slots } from '@koma/server/settings'
 export const roles = ['gm', 'writer', 'fast'] as const
 export type Role = (typeof roles)[number]
@@ -30,13 +30,14 @@ export function draftFrom(s: PublicSettings): SettingsInput {
     expectedRevision: s.revision,
     mode: s.mode,
     slots: Object.fromEntries(roles.map(role=>[role,s.slots[role] && {...s.slots[role]}])) as Slots,
-    providers: s.providers.map(({ id, name, protocol, toolTransport, baseUrl, models }) => ({
+    providers: s.providers.map(({ id, name, protocol, toolTransport, baseUrl, models, capacities }) => ({
       id,
       name,
       protocol,
       toolTransport: toolTransport ?? 'native',
       baseUrl,
       models: [...models],
+      capacities: capacities?.map(limit=>({...limit})),
       apiKey: '',
     })),
   }
@@ -64,7 +65,7 @@ export function hostModels(rpc: typeof client) {
     await checked(r)
     accept(await r.json())
   }
-  async function test(connection: Connection, modelId: string, options:CallTuning & {role?:Role}={}) {
+  async function test(connection: Connection, modelId: string, options:ProbeOptions={}) {
     const r = await endpoint.test.$post({ json: { connection, modelId,...options } })
     await checked(r)
     return (await r.json()).elapsedMs

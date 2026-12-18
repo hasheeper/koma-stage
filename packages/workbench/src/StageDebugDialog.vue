@@ -6,6 +6,8 @@ import { modelShortName } from './host-models'
 import AppIcon from './AppIcon.vue'
 import StageAccordion from './shared/ui/StageAccordion.vue'
 import { object, pretty, type Turn } from './stream'
+import { tokenUsage } from './usage'
+import { reasonLabel } from './gm-context'
 import { writerRequests } from './writer-evidence'
 const props = defineProps<{ turn: Turn; callId?:string }>(),
   emit = defineEmits<{ close: [] }>()
@@ -58,10 +60,11 @@ const steps = computed(() => {
     let subtitle = '', meta = ''
     if (e.kind === 'model_start') {
       title = callTitles[String(data.role)] ?? '模型调用'
+      if (Number(data.attempt)>1) title+=' · 尝试 '+data.attempt
       if (typeof data.model === 'string' && data.model !== data.role) subtitle = modelShortName(data.model)
       if (reply && reply.at > e.at) meta = duration(e, reply)
     } else if (e.kind === 'compaction') {
-      subtitle = data.reason === 'scene' ? '场间交接' : '场中应急'
+      subtitle = reasonLabel(String(data.reason))
       if (typeof data.after === 'number') meta = String(data.before) + ' → ' + data.after + ' tok（估算）'
     } else if (e.kind.startsWith('tool_')) {
       if (reply) title = '工具调用'
@@ -72,10 +75,17 @@ const steps = computed(() => {
       title = '完整回包'
     }
     if (failed) meta = '失败'
-    steps.push({ seq: e.seq, title, subtitle, meta, failed, events: reply ? [e, reply] : [e] })
+    const reports=e.kind==='compaction' && Array.isArray(data.usage) ? data.usage :
+      e.kind==='model_start' ? [object(reply?.data).usage] : e.kind==='model_response' ? [data.usage] : []
+    const mock=data.provider==='mock' || data.mock===true || data.source==='demo'
+    steps.push({ seq: e.seq, title, subtitle, meta, failed, reports, mock, events: reply ? [e, reply] : [e] })
   }
   return steps
 })
+const total=computed(()=>steps.value.flatMap(step=>step.reports))
+function usageLine(reports:unknown[]) {
+  return Object.entries(tokenUsage(reports)).map(([name,n])=>name+' '+n).join('　')
+}
 const selectedEvent = computed(() => {
   const step = steps.value.find(item => item.seq === opened.value)
   if (!step) return
@@ -139,6 +149,10 @@ const lastReply = computed(() => {
             {{ scoped?'查看整轮执行':'仅看此工具调用' }}<AppIcon name="i-chevron"/>
           </button>
         </div>
+        <div v-if="total.length" class="usage">
+          {{ steps.some(s=>s.mock)?'含模拟调用 · ':'' }}累计 {{ total.length }} 次　{{ usageLine(total) }}
+          <small v-if="usageLine(total).includes('*')">* 仅计已报告的调用</small>
+        </div>
         <div class="debug-list">
           <StageAccordion v-for="step in steps" :key="step.seq" class="debug-card" :class="{failed:step.failed}"
             :open="opened===step.seq" @update:open="on=>opened=on?step.seq:undefined"
@@ -154,6 +168,7 @@ const lastReply = computed(() => {
                 </template>
                 <span>#{{ selectedEvent.seq }}</span>
               </div>
+              <div v-if="step.reports.length" class="usage">{{ step.mock?'Mock · ':'' }}{{ usageLine(step.reports) }}</div>
               <template v-if="selectedEvent.kind==='writer_request' || (selectedEvent.seq===writerRequest?.seq && Array.isArray(object(selectedEvent.data).messages))">
                 <p v-if="object(selectedEvent.data).roleMapping" class="meta">{{ object(selectedEvent.data).roleMapping }}</p>
                 <pre tabindex="0" aria-label="最终 messages">{{ pretty(object(selectedEvent.data).messages) }}</pre>
@@ -186,6 +201,8 @@ const lastReply = computed(() => {
   </dialog>
 </template>
 <style scoped>
+.usage {font:400 12px/20px var(--sans);font-variant-numeric:tabular-nums;color:var(--fg-2);margin:0 0 10px;overflow-wrap:anywhere}
+.usage small {display:block;color:var(--fg-3)}
 .ask-debug {
   width: min(640px, calc(100vw - 32px));
   max-width: none;

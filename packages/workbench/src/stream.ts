@@ -7,6 +7,17 @@ export const object = (v: unknown): Record<string, unknown> =>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const errorText = (v: unknown) => str(v).trim().replace(/^(?:\[\s*\]|\{\s*\})$/, '')
 export const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+// Episode turns contain Writer outputs. A projected GM record can contain arrays of lines.
+export function outputLines(outputs:unknown):string[] {
+  if (!Array.isArray(outputs)) return []
+  return outputs.flat().flatMap(output=>{
+    const {beats,text}=object(output)
+    if (Array.isArray(beats)) return beats.map(b=>object(b).text).filter(t=>typeof t==='string')
+    if (typeof text==='string') return [text]
+    return typeof output==='string' ? [output] : []
+  })
+}
+
 type Floor = History[number]
 export type RecapSource = NonNullable<Floor['presentation']['recapSource']>
 export type AppliedChanges = NonNullable<Floor['presentation']['appliedChanges']>
@@ -218,11 +229,11 @@ export function makeTurns(
   }
   return visible
 }
-export function compactGroups(turns: Turn[]) {
+export function compactGroups(turns: Turn[], breaks?:ReadonlySet<string>) {
   const groups: { id: string; items: Turn[] }[] = []
   for (const t of turns) {
     const prev = groups.at(-1)
-    if (prev && t.compact && prev.items[0].compact === t.compact && prev.items[0].branch === t.branch)
+    if (prev && !breaks?.has(t.id) && t.compact && prev.items[0].compact === t.compact && prev.items[0].branch === t.branch)
       prev.items.push(t)
     else groups.push({ id: t.id, items: [t] })
   }

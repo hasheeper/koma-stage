@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { generateText } from 'ai'
 import { ModelSettings } from './model-settings'
 import { api } from './http'
 import { loadApp } from './app-package'
@@ -53,6 +54,42 @@ it('keeps existing connections native, defaults new ones to text and persists ex
   expect(retained.providers.map(p => p.toolTransport)).toEqual(['text_compat', 'native'])
 })
 
+it('uses only declared limits on the wire and reports truncated generations and probes', async () => {
+  const requests: Record<string, unknown>[] = []
+  let finish = 'stop'
+  const base = await endpoint((_req, res, body) => {
+    requests.push(JSON.parse(body))
+    res.end(JSON.stringify({id:'test',model:'writer',choices:[
+      {index:0,message:{role:'assistant',content:'OK'},finish_reason:finish},
+    ]}))
+  })
+  const settings = new ModelSettings(folder(), emptySamples)
+  const p = provider('test', base)
+  const draft = edit(p)
+  draft.slots.fast = select(p.id,'fast')
+  p.capacities = [{modelId:'fast',contextWindow:5000,maxOutputTokens:3000}]
+  settings.save(draft)
+  const connection = settings.source({providerId:p.id})
+  const {models} = settings.capture()
+  const send = (role:'gm'|'writer'|'repair',profile:string,prompt='test') =>
+    generateText({...models(role,profile,new AbortController().signal,()=>{},{left:1}),prompt})
+  await send('gm','task','字'.repeat(250001))
+  await send('writer','normal')
+  await send('writer','fast')
+  await send('repair','normal')
+  await settings.test(connection,'writer')
+  await settings.test(connection,'fast',{role:'fast'})
+  await settings.test(connection,'fast',{role:'fast',maxOutputTokens:null})
+  expect(requests.map(r=>r.max_tokens)).toEqual([undefined,undefined,3000,3000,undefined,3000,undefined])
+  await expect(send('writer','fast','字'.repeat(2000))).rejects.toThrow('上下文窗口')
+  expect(requests).toHaveLength(7)
+  finish = 'length'
+  await expect(settings.test(connection,'writer')).rejects.toThrow('截断')
+  await expect(send('gm','task')).rejects.toThrow('截断')
+  await expect(send('writer','normal')).rejects.toThrow('截断')
+  await expect(send('repair','normal')).rejects.toThrow('截断')
+})
+
 it('probes text GM without native tools, rejects a plain OK and accepts a stop-stripped call', async () => {
   const requests: Record<string, unknown>[] = []
   let content = 'OK'
@@ -75,6 +112,7 @@ it('probes text GM without native tools, rejects a plain OK and accepts a stop-s
   expect(requests).toHaveLength(3)
   for (const body of requests) {
     expect(body).toMatchObject({ stop: ['</tool_call>'], reasoning_effort: 'high' })
+    expect(body.max_tokens).toBeUndefined()
     expect(body.tools).toBeUndefined()
     expect(body.tool_choice).toBeUndefined()
   }

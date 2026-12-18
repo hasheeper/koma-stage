@@ -39,6 +39,8 @@ const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原
 .recap-head { display: flex; align-items: center; gap: 8px; min-height: 26px; margin-bottom: 4px; color: #a6a6a6; font-size: 12px; }
 .ico { --ico: 14px; flex: none; }
 .raw-toggle { margin-left: auto; }
+/* Keep the rightmost tooltip inside the recap, including while it is hidden. */
+.raw-toggle[data-tip]::after { left:auto; right:0; transform:none; top:calc(100% + 4px); bottom:auto; }
 .raw-toggle[aria-pressed=true] { background: var(--hover); color: var(--stage-amber); }
 h3 { margin: 0 0 3px; color: #e3e3e3; font: 500 16px/1.45 var(--sans); }
 </style>

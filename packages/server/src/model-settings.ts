@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { generateText, APICallError, tool } from 'ai'
 import { z } from '@koma/protocol'
 import { credentialFor, modelFor, modelRunner, readBindings, reasoningOptions, type Binding } from './models'
+import { defaultGmWindow } from './gm-budget'
 import { sampleModels, type Samples } from './mock-models'
 import { runTextTools, TextToolError } from './text-tools'
 import {
   baseFor,
   callTuning,
+  capacity,
   mode,
   slots,
   toolTransport,
@@ -18,7 +20,7 @@ import {
   SettingsError,
   type PublicSettings,
   type Connection,
-  type CallTuning,
+  type ProbeOptions,
   type SettingsInput,
   type Slots,
 } from './settings-contract'
@@ -74,11 +76,26 @@ function migrate(path: string): Stored {
   if (fast) value.slots.fast = importBinding('fast', fast)
   return value
 }
+function checkCapacity(value:z.infer<typeof capacity>) {
+  if (value.contextWindow !== undefined && (value.maxOutputTokens ?? 0) >= value.contextWindow)
+    throw new SettingsError('最大输出必须小于上下文窗口')
+}
+
 function validate(s: Stored) {
   if (new Set(s.providers.map((p) => p.id)).size !== s.providers.length)
     throw new SettingsError('供应商 ID 重复')
-  for (const p of s.providers) baseFor(p)
+  for (const p of s.providers) {
+    baseFor(p)
+    const seen=new Set<string>()
+    for (const limit of p.capacities ?? []) {
+      if (seen.has(limit.modelId)) throw new SettingsError('模型容量配置重复')
+      seen.add(limit.modelId)
+      if (!p.models.includes(limit.modelId)) throw new SettingsError('容量配置需要对应已添加的模型')
+      checkCapacity(limit)
+    }
+  }
   for (const selected of Object.values(s.slots)) {
+    if (selected) checkCapacity(selected)
     if (
       selected &&
       !s.providers.some((p) => p.id === selected.providerId && p.models.includes(selected.modelId))
@@ -100,8 +117,12 @@ function bindingsFor(s: Stored) {
     const old = s.legacy?.[role]
     const options =
       old?.providerId === p.id && old.modelId === selection.modelId ? tuning.parse(old) : {}
+    const limit=p.capacities?.find(item=>item.modelId===selection.modelId)
+    const resolved = {...options,...(limit && {contextWindow:limit.contextWindow,maxOutputTokens:limit.maxOutputTokens}),
+      ...capacity.parse(selection)}
+    checkCapacity(resolved)
     return {
-      ...options,
+      ...resolved,
       ...callTuning.parse(selection),
       provider: p.protocol,
       providerId: p.id,
@@ -157,10 +178,19 @@ export class ModelSettings {
     }
   }
   read(): PublicSettings {
+    const selected=structuredClone(this.state.slots)
+    for (const role of Object.keys(selected) as (keyof Slots)[]) {
+      const slot=selected[role], old=this.state.legacy?.[role]
+      if (!slot || !old || slot.providerId!==old.providerId || slot.modelId!==old.modelId) continue
+      const provider=this.state.providers.find(p=>p.id===slot.providerId)
+      if (!provider?.capacities?.some(entry=>entry.modelId===slot.modelId))
+        selected[role]={...capacity.parse(old),...slot}
+    }
     return publicSettings.parse({
+      defaultGmWindow,
       revision: this.state.revision,
       mode: this.state.mode,
-      slots: structuredClone(this.state.slots),
+      slots: selected,
       providers: this.state.providers.map(({ apiKey, ...p }) => ({
         ...p,
         models: [...p.models],
@@ -180,6 +210,7 @@ export class ModelSettings {
       const old = this.state.providers.find((item) => item.id === p.id)
       return {
         ...p,
+        capacities:(p.capacities ?? old?.capacities)?.filter(item=>p.models.includes(item.modelId)),
         toolTransport: p.toolTransport ?? old?.toolTransport ?? 'text_compat',
         models: [...new Set(p.models)],
         apiKey: p.apiKey || old?.apiKey || '',
@@ -218,11 +249,16 @@ export class ModelSettings {
       transport: c.toolTransport ?? old?.toolTransport ?? 'text_compat',
     }
   }
-  async test(c: Connection, modelId: string, config:CallTuning & {role?: 'gm'|'writer'|'fast'} = {}) {
+  async test(c: Connection, modelId: string, config: ProbeOptions = {}) {
     const { baseURL, apiKey, transport } = this.credentials(c)
-    const slot=config.role && this.state.slots[config.role]
-    const saved=slot && slot.providerId===c.id && slot.modelId===modelId ? callTuning.parse(slot) : {}
-    const binding:Binding={ provider:c.protocol,model:modelId,baseURL,apiKey,...saved,...callTuning.parse(config) }
+    const slot = config.role && this.read().slots[config.role]
+    const saved = slot && slot.providerId === c.id && slot.modelId === modelId ? slot : undefined
+    const limit = this.state.providers.find(p => p.id === c.id)?.capacities?.find(item => item.modelId === modelId)
+    const maxOutputTokens = config.maxOutputTokens === undefined
+      ? saved?.maxOutputTokens ?? limit?.maxOutputTokens
+      : config.maxOutputTokens ?? undefined
+    const binding: Binding = { provider:c.protocol, model:modelId, baseURL, apiKey,
+      ...callTuning.parse(saved ?? {}), ...callTuning.parse(config) }
     const gm = config.role === 'gm'
     const description = 'Confirm tool use on this connection.'
     const schema = z.strictObject({ value: z.literal('ok') })
@@ -232,7 +268,7 @@ export class ModelSettings {
       const providerOptions=reasoningOptions(binding)
       const settings = {
         model: modelFor(binding), providerOptions,
-        maxOutputTokens: gm || providerOptions ? 1024 : 16,
+        maxOutputTokens,
         maxRetries: 0,
         abortSignal: AbortSignal.timeout(15000),
       }
@@ -245,13 +281,16 @@ export class ModelSettings {
       } else {
         const tools = gm ? { probe_connection: tool({ description, inputSchema: schema }) } : undefined
         const result = await generateText({ ...settings, prompt, tools })
+        if (result.finishReason === 'length') throw new SettingsError('连接测试响应达到输出上限，已截断', 502)
+        if (!gm && !result.text.trim()) throw new SettingsError('模型已响应，但没有返回正文', 502)
         if (gm && !result.toolCalls.some(call => call.toolName === 'probe_connection' && !call.invalid))
           throw new SettingsError('模型已响应，但未完成 GM 工具调用', 502)
       }
       return { ok: true, elapsedMs: Date.now() - start }
     } catch (err) {
       if (err instanceof SettingsError) throw err
-      if (err instanceof TextToolError) throw new SettingsError('模型已响应，但未完成 GM 文本工具调用', 502)
+      if (err instanceof TextToolError) throw new SettingsError(
+        err.message.includes('截断') ? 'GM 工具探测响应已截断' : '模型已响应，但未完成 GM 文本工具调用', 502)
       const status = APICallError.isInstance(err) ? err.statusCode : undefined
       if (status===400 && gm && transport === 'native' && APICallError.isInstance(err) && /reasoning_effort/i.test(err.message+' '+err.responseBody))
         throw new SettingsError('GM 工具探测失败（HTTP 400）：可将推理设为关闭，或使用支持工具的 Responses 接口',502)

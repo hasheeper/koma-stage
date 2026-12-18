@@ -17,10 +17,11 @@ export function response(content: Reply['content']): Reply {
   }
 }
 
-export function mockModels(gm: Generate, writer: Generate, toolTransport: Binding['toolTransport'] = 'native') {
+export function mockModels(gm: Generate, writer: Generate, toolTransport: Binding['toolTransport'] = 'native',
+  contextWindow?: number) {
   const binding = (model: string) => ({ model, provider: 'openai-compatible' as const })
   return modelRunner(
-    { gm: { ...binding('gm'), toolTransport }, writer: binding('writer') },
+    { gm: { ...binding('gm'), toolTransport, contextWindow }, writer: binding('writer') },
     (b,role,preset) => new MockLanguageModelV3({
       modelId:b.model,
       doGenerate:role==='gm' && preset==='compaction'

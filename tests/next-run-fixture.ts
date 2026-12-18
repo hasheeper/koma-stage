@@ -32,6 +32,8 @@ export async function nextRunFixture() {
   const db=database(':memory:')
   let calls=0
   let gift: string | undefined
+  // Keep both short mock runs crossing the archive threshold independently of the host default.
+  const archiveTestWindow = 128_000
   const models=mockModels(async args=>{
     calls++
     const {event,context}=currentTask(args)
@@ -59,7 +61,7 @@ export async function nextRunFixture() {
     const line=gift ? '焦糖布丁。' : '窗边。'
     const text=close ? samples.writer.close : '<beat speaker="lutie">'+line+'</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>'
     return response([{type:'text',text}])
-  })
+  }, 'native', archiveTestWindow)
   const ledger=new Ledger(db,extension,info.release,models)
   const view=()=>ledger.view('local')
   const game=()=> (ledger.readCheckpoint(view().checkpointId) as {game:Game}).game

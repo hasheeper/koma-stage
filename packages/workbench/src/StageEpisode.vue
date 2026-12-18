@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { identity, type Snapshot, type WriterPage } from '@koma/protocol'
 import type { Change, Episode, EpisodeTurns, StateInspection } from '@koma/server/api'
 import { client } from './surface'
-import { object, type Turn } from './stream'
+import { outputLines as lines, type Turn } from './stream'
 import { matchLore, useInspection, type Disclosure, type LoreMatch, type MemoryEvidence } from './inspection'
 import { operations, targets, type StateTree, type VariableLink } from './state-tree'
 import AppIcon from './AppIcon.vue'
@@ -50,14 +50,6 @@ const {data:turns, failed:turnsFailed, retry} = useInspection<EpisodeTurns>(
     json:{...identity.parse(props.current),checkpointId:props.episode.checkpointId,episodeId},
   },{init:{signal}}),
 )
-function lines(outputs:EpisodeTurns[number]['outputs']) {
-  return outputs.flatMap(output => {
-    const {beats,text} = object(output)
-    if (Array.isArray(beats)) return beats.map(b => object(b).text).filter(t => typeof t === 'string')
-    if (typeof text === 'string') return [text]
-    return typeof output === 'string' ? [output] : []
-  })
-}
 </script>
 
 <template>

@@ -40,6 +40,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
     current = shallowRef<Snapshot>(),
     rows = shallowRef<History>([])
   const models = hostModels(client)
+  const contextRevision=ref(0)
   const records = shallowRef<Map<string, ExecutionEvent[]>>(new Map())
   function merge(incoming: ExecutionEvent[], fromBranchHistory = false) {
     const merged = new Map(records.value)
@@ -364,7 +365,11 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         if (token === handshake && cfg.modelSettings) void models.refresh().catch(() => {})
       }
       events.addEventListener('model-settings', refreshModels)
+      events.addEventListener('context',()=>{
+        if (token===handshake) contextRevision.value++
+      })
       events.addEventListener('open', () => {
+        contextRevision.value++
         if (token === handshake && current.value) {
           refreshModels()
           void hydrate(current.value)
@@ -374,7 +379,10 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       events.addEventListener('execution', (ev) => {
         if (token !== handshake) return
         const parsed = executionEvent.safeParse(JSON.parse((ev as MessageEvent).data))
-        if (parsed.success) merge([parsed.data])
+        if (parsed.success) {
+          merge([parsed.data])
+          if (['running','failed','cancelled','done'].includes(parsed.data.kind)) contextRevision.value++
+        }
       })
       events.addEventListener('activity', (ev) => {
         if (!subscribed || token !== handshake || !current.value) return
@@ -420,6 +428,6 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
     clear()
     window.removeEventListener('message', onHello)
   }
-  return { config, models, current, rows, records, cancel, error, ready, working, start, stop, action, replay, restore,
+  return { config, models, contextRevision, current, rows, records, cancel, error, ready, working, start, stop, action, replay, restore,
     finishModelRecovery, hasModelRecovery:()=>!!modelRecovery }
 }

@@ -133,6 +133,7 @@ function addModel(id: string) {
 function removeModel(id: string) {
   const p = provider.value!
   p.models = p.models.filter((m) => m !== id)
+  p.capacities=p.capacities?.filter(item=>item.modelId!==id)
   for (const role of roles) {
     const v = draft.value.slots[role]
     if (v?.providerId === p.id && v.modelId === id) draft.value.slots[role] = null
@@ -144,6 +145,28 @@ const slotProvider=(role:Role)=>draft.value.providers.find(p=>p.id===draft.value
 const bindingKey=(binding:Slots[Role])=>binding ? JSON.stringify([binding.providerId,binding.modelId]) : ''
 const efforts=Object.entries(effortOptions).map(([value,label])=>({value,label}))
 const endpoints=[{value:'chat',label:'/v1/chat/completions'},{value:'responses',label:'/v1/responses'}]
+const limits={contextWindow:'上下文窗口',maxOutputTokens:'最大输出'} as const
+function limitFor(role:Role) {
+  const slot=draft.value.slots[role]
+  const limit=slotProvider(role)?.capacities?.find(item=>item.modelId===slot?.modelId)
+  return {...limit,...slot}
+}
+function setLimit(role:Role,key:keyof typeof limits,event:Event) {
+  const slot=draft.value.slots[role], provider=slotProvider(role)
+  if (!slot || !provider) return
+  const raw=(event.target as HTMLInputElement).value.trim()
+  const entries=provider.capacities ?? []
+  const current=limitFor(role)
+  const updated={modelId:slot.modelId,contextWindow:current.contextWindow,
+    maxOutputTokens:current.maxOutputTokens,[key]:raw ? Number(raw) : undefined}
+  provider.capacities=[...entries.filter(entry=>entry.modelId!==slot.modelId),updated]
+  for (const selected of Object.values(draft.value.slots)) {
+    if (selected?.providerId!==slot.providerId || selected.modelId!==slot.modelId) continue
+    delete selected.contextWindow
+    delete selected.maxOutputTokens
+  }
+  clearMessages()
+}
 function setTuning(role:Role,key:'endpoint'|'reasoningEffort',value:string) {
   const slot=draft.value.slots[role]
   if (!slot) return
@@ -189,11 +212,13 @@ async function probe(action: 'list' | 'test' | 'gm') {
         savedNotice.value = '发现 ' + ids.length + ' 个候选模型'
       }
     } else {
-      const ms = await props.center.test(
-        connection,
-        gm?.modelId ?? (manual.value.trim() || probeModel.value).trim(),
-        gm ? {role:'gm',reasoningEffort:gm.reasoningEffort ?? 'default',endpoint:usesOpenAI(p.protocol)?gm.endpoint ?? 'chat':undefined} : {},
-      )
+      const modelId = gm?.modelId ?? (manual.value.trim() || probeModel.value).trim()
+      const limit = gm ? limitFor('gm') : p.capacities?.find(item => item.modelId === modelId)
+      const ms = await props.center.test(connection, modelId, {
+        maxOutputTokens: limit?.maxOutputTokens ?? null,
+        ...(gm && { role:'gm', reasoningEffort:gm.reasoningEffort ?? 'default',
+          endpoint:usesOpenAI(p.protocol) ? gm.endpoint ?? 'chat' : undefined }),
+      })
       if (ticket === serial) savedNotice.value = (gm?'GM 工具调用成功':'文本连接成功') + ' · ' + ms + ' ms'
     }
   } catch (e) {
@@ -210,6 +235,16 @@ async function save() {
     problem.value='请填写供应商名称'
     void nextTick(()=>providerName.value?.focus())
     return
+  }
+  for (const p of draft.value.providers) for (const limit of p.capacities ?? []) {
+    const {contextWindow, maxOutputTokens} = limit
+    const invalidWindow = contextWindow !== undefined && (!Number.isSafeInteger(contextWindow) || contextWindow < 2)
+    const invalidOutput = maxOutputTokens !== undefined && (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0 ||
+      (contextWindow !== undefined && maxOutputTokens >= contextWindow))
+    if (invalidWindow || invalidOutput) {
+      problem.value=limit.modelId+' 的窗口和输出须为正整数，最大输出须小于窗口'
+      return
+    }
   }
   working.value = 'save'
   clearMessages()
@@ -395,6 +430,14 @@ function leave() {
                     :display-label="draft.slots[r].endpoint === 'responses' ? 'Responses' : 'Chat Completions'"
                     :disabled="!!working" @change="setTuning(r,'endpoint',$event)"/>
                 </div>
+                <div class="limits">
+                  <label v-for="(label,key) in limits" :key="key" class="fld">
+                    <span>{{ label }}</span>
+                    <input type="number" inputmode="numeric" min="1" step="1" :aria-label="roleLabel[r]+' '+label"
+                      :value="limitFor(r)?.[key]" :placeholder="key==='contextWindow' && r==='gm' ? '默认 '+center.current.value?.defaultGmWindow : '自动'"
+                      :disabled="!!working" @input="setLimit(r,key,$event)"/>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -545,6 +588,8 @@ input::placeholder {color:#777}
 .options {display:flex;flex-wrap:wrap;gap:12px;background:var(--topbar);padding:14px 16px 16px;border-top:1px solid var(--hairline)}
 .binding-source {flex-basis:100%;display:flex;flex-wrap:wrap;gap:3px 10px;align-items:baseline;overflow-wrap:anywhere;font-size:12px;color:var(--fg-3)}
 .binding-source code {font-size:11.5px;color:var(--fg-2)}
+.limits {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;width:100%}
+.limits input {width:100%;min-width:0;font-variant-numeric:tabular-nums}
 .options .fld {flex:1 0 100px}
 .options .fld:last-child {flex-basis:146px}
 .editor-footer {flex:none;font-size:12px;padding:10px 16px;gap:10px;color:#bebebe;border-top:1px solid var(--line);overflow-wrap:anywhere}

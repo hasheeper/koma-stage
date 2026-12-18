@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {ContextControl} from './gm-context'
 import type { Snapshot } from '@koma/protocol'
 import StageBrand from './StageBrand.vue'
 import AppIcon from './AppIcon.vue'
@@ -12,6 +13,8 @@ const props = defineProps<{
   manageModels: boolean
   hasDeck: boolean
   audit: boolean
+  compact?:ContextControl
+  sending:boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -21,6 +24,7 @@ const emit = defineEmits<{
   fork: [id: string]
   ear: []
   anchors: []
+  compact: []
   settings: []
   deck: []
   debug: []
@@ -69,6 +73,11 @@ function choose(close: CloseMenu, action: () => void) {
         <template #default="{ close }">
           <button class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
             <AppIcon name="i-layers"/><span>{{ hasDeck ? '本场装配台' : '变量与记忆' }}</span>
+          </button>
+          <button v-if="compact" class="menu-item" role="menuitem" :disabled="sending || !!compact.disabled"
+            :title="compact.disabled" @click="choose(close,()=>emit('compact'))">
+            <AppIcon :name="compact.action==='stop'?'i-stop':'i-messages'"/>
+            {{ compact.label }}<small v-if="compact.disabled" class="trailing">{{ compact.disabled }}</small>
           </button>
           <button v-if="manageModels" class="menu-item" role="menuitem" @click="choose(close, () => emit('settings'))"><AppIcon name="i-model"/>模型与供应商</button>
           <button

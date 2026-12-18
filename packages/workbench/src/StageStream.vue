@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import type {Identity} from '@koma/protocol'
+import type {Archive} from './gm-context'
+import StageMemory from './StageMemory.vue'
 import AppIcon from './AppIcon.vue'
 import PlayerMessage from './PlayerMessage.vue'
 import PublicReplyView from './PublicReplyView.vue'
@@ -12,6 +15,9 @@ import StageToolGroup from './StageToolGroup.vue'
 import StageRecoveryActions from './StageRecoveryActions.vue'
 import { compactGroups, type Turn, type Vocabulary } from './stream'
 const props = defineProps<{
+  scope?:Identity & {checkpointId:string}
+  archives?:Archive[]
+  checkpoints:{id:string}[]
   turns: Turn[]
   active: boolean
   branch: string
@@ -40,7 +46,24 @@ function revealTouch(event:PointerEvent, id:string) {
   if (event.pointerType !== 'touch' || (event.target as Element).closest('button, summary, a') || window.getSelection()?.toString()) return
   touched.value = touched.value===id ? undefined : id
 }
-const groups = computed(() => compactGroups(visibleTurns.value))
+// Insert at the committed cut even when its action is hidden or has no narrative floor.
+const memories=computed(()=>{
+  const before=new Map<string,Archive[]>()
+  if (props.inZone || !props.archives?.length) return before
+  const depth=new Map(props.checkpoints.map((p,i)=>[p.id,i]))
+  for (const archive of props.archives) {
+    const cut=depth.get(archive.id)
+    if (cut===undefined) continue
+    const next=visibleTurns.value.find(t=>t.floor && (depth.get(t.floor.checkpointId) ?? Infinity)<cut)
+    const key=next?.id ?? ''
+    const prior=before.get(key) ?? []
+    prior.push(archive)
+    before.set(key,prior)
+  }
+  return before
+})
+const groups = computed(() => compactGroups(visibleTurns.value,new Set(memories.value.keys())))
+function reading() {follow=false}
 const isOpening = (t:Turn) => props.inZone && (t.entry || props.vocabulary.execution.policies[t.action]?.entryAction)
 
 function placeActionTip(event:Event) {
@@ -150,12 +173,16 @@ watch(
       @wheel.passive="wheel"
     >
       <div ref="content" class="ask-stream-content">
-        <div v-if="!visibleTurns.length" class="ask-empty">
+        <div v-if="!visibleTurns.length && !memories.size" class="ask-empty">
           <AppIcon :name="inZone ? 'i-clapper' : 'i-messages'"/>
           <h2>{{ inZone ? '等待开场' : '暂无互动记录' }}</h2>
           <p v-if="!inZone">在游戏中发起对话，这里会同步回复和执行过程。</p>
         </div>
-        <div v-for="g in groups" :key="g.id" class="turn-group" :class="{'compact-group':!inZone && g.items[0].compact, 'compact-series':!inZone && g.items[0].compact && g.items.length>1}">
+        <template v-for="g in groups" :key="g.id">
+        <template v-if="scope">
+          <StageMemory v-for="a in memories.get(g.id)" :key="a.id" :archive="a" :scope="scope" @reading="reading"/>
+        </template>
+        <div class="turn-group" :class="{'compact-group':!inZone && g.items[0].compact, 'compact-series':!inZone && g.items[0].compact && g.items.length>1}">
           <button
             v-if="g.items.length > 1"
             class="ask-history-toggle"
@@ -213,10 +240,8 @@ watch(
                 </div>
                 <footer v-if="!zoneCard(t) && (t.floor || (t.status==='done' && t.outputs.length))" class="ask-a-acts" aria-label="本轮操作" @pointerover="placeActionTip" @focusin="placeActionTip">
                   <button v-if="t.canReroll" class="icon-action" aria-label="重演本轮" data-tip="重演本轮 · 保留原分支" :disabled="busy" @click="emit('reroll',t.id)"><AppIcon name="i-reset"/></button>
-                  <template v-if="t.pages.length && !zoneCard(t)">
-                    <button class="icon-action" aria-label="查看模型原文" data-tip="查看模型原文" @click="emit('detail',t.id,'raw')"><AppIcon name="i-code"/></button>
-                    <button class="icon-action" aria-label="查看本轮上下文" data-tip="查看本轮上下文" @click="emit('detail',t.id,'context')"><AppIcon name="i-layers"/></button>
-                  </template>
+                  <button v-if="t.pages.length" class="icon-action" aria-label="查看模型原文" data-tip="查看模型原文" @click="emit('detail',t.id,'raw')"><AppIcon name="i-code"/></button>
+                  <button v-if="t.pages.length || t.events.some(e=>e.kind==='model_start')" class="icon-action" aria-label="查看本轮上下文" data-tip="查看本轮上下文" @click="emit('detail',t.id,'context')"><AppIcon name="i-layers"/></button>
                   <button v-if="allAnchors && t.entry?.canFork && t.entry.floor" class="icon-action" aria-label="从入场处分叉" data-tip="从入场处分叉" @click="emit('fork',t.entry.floor.checkpointId)"><AppIcon name="i-enter"/></button>
                   <button v-if="t.floor && t.canFork && (inZone || t.featured || allAnchors)" class="icon-action" aria-label="从此处分叉" data-tip="从此处分叉" @click="emit('fork',t.floor.checkpointId)"><AppIcon name="i-branch"/></button>
                   <button class="icon-action" aria-label="执行审计记录" data-tip="执行审计记录" @click="emit('debug',t.id)"><AppIcon name="i-activity"/></button>
@@ -226,6 +251,11 @@ watch(
             </section>
           </template>
         </div>
+        </template>
+        <template v-if="scope">
+          <StageMemory v-for="a in memories.get('')" :key="a.id" :archive="a" :scope="scope" @reading="reading"/>
+        </template>
+        <slot v-if="!inZone" name="compaction"/>
       </div>
     </main>
     <StageTimeline
@@ -267,6 +297,7 @@ watch(
 .ask-stream-content {
   position: relative;
   display: flow-root;
+  overflow-wrap: anywhere;
   min-height: 100%;
   padding-bottom: 12px;
 }
@@ -343,7 +374,7 @@ watch(
   font: 500 15px/22px var(--sans);
 }
 .turn-group+.turn-group,.turn-group .ask-turn+.ask-turn {margin-top:24px}
-.turn-group:not(.compact-group):has(.ask-a-acts)+.turn-group {margin-top:30px}
+.turn-group:not(.compact-group):has(.ask-a-acts) + :is(.turn-group, .ask-memory) {margin-top:30px}
 .ask-turn {min-width:0}
 .player-message+.turn-process,.player-message+.turn-answer {margin-top:15px}
 .turn-process+.turn-answer {margin-top:12px}
@@ -353,7 +384,7 @@ watch(
 .ask-a-acts {position:absolute;top:100%;left:0;z-index:1;display:flex;align-items:center;gap:4px;max-width:100%;border-radius:6px;pointer-events:none}
 .ask-a-acts:focus-within,.ask-turn[data-touched] .ask-a-acts {background:var(--panel)}
 @media(hover:hover){.ask-turn:hover .ask-a-acts{background:var(--panel)}}
-.compact-group .turn-answer {display:grid;align-items:center;padding:10px 14px;min-height:43px;border:1px solid var(--line);border-radius:10px;background:var(--topbar)}
+.compact-group .turn-answer {display:grid;grid-template-columns:minmax(0,1fr);align-items:center;padding:10px 14px;min-height:43px;border:1px solid var(--line);border-radius:10px;background:var(--topbar)}
 .compact-group .reply-body {display:block;padding-left:25px;position:relative}
 .reply-wave {position:absolute;left:0;top:4px;color:var(--fg-3);--ico:14px}
 .reply-wave + * {margin-top:0}

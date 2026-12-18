@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { surface } from './surface'
+import {useContext} from './gm-context'
 import { makeTurns } from './stream'
 import StageModelSettings from './StageModelSettings.vue'
 import StageHeader from './StageHeader.vue'
 import StageStream from './StageStream.vue'
+import StageCompaction from './StageCompaction.vue'
 import StageDebugDialog from './StageDebugDialog.vue'
 import StageStatusBar from './StageStatusBar.vue'
 import StageDeck from './StageDeck.vue'
@@ -108,6 +110,7 @@ const activeTurn = computed(() =>
     (t) => t.status === 'running' && t.events.at(-1)?.mountEpoch === current.value?.mountEpoch,
   ),
 )
+const {info,control,manage,sending,error:contextError,scope,reload}=useContext(props.desk,()=>props.active,()=>!!activeTurn.value)
 const streamTurns = computed(() => inZone.value?.turns ?? grouped.value.main)
 const showingProgress = computed(() => {
   const turn = activeTurn.value
@@ -151,6 +154,7 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :title="config.vocabulary.title || config.appId"
       :busy="!!activeTurn"
       :audit="!!turns.length"
+      :compact="inZone && !info?.open ? undefined : control" :sending="sending" @compact="manage"
       :has-deck="!!inZone"
       @deck="openSheet({kind:'deck',notes:false})"
       :hidden-ear="hiddenEar"
@@ -177,6 +181,7 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :key="current.mountEpoch + '/' + (selectedZone ?? '')"
       :branch="current.branchId"
       :turns="streamTurns"
+      :scope="scope" :checkpoints="current.checkpoints" :archives="info?.archives"
       :running-id="activeTurn?.id"
       :in-zone="!!inZone"
       :zones="grouped.zones"
@@ -193,9 +198,15 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :all-anchors="allAnchors"
       @fork="fork"
       @debug="audit"
-    />
+    >
+      <template #compaction>
+        <StageCompaction :info="info" :error="contextError" :control="control" :sending="sending"
+          @manage="manage" @reload="reload"/>
+      </template>
+    </StageStream>
     </div>
     <StageStatusBar
+      :info="info" :visible="active" :compacting="!inZone && !!info?.job" :sending="sending" @stop-compact="manage"
       v-if="!editing || activeTurn"
       :models="config.modelLabels"
       :center="editing ? undefined : settings"

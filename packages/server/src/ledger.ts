@@ -140,6 +140,11 @@ export class Ledger<S> {
   }
   readonly journal:Journal
   private readonly compactor:Compactor<S>
+  private readonly scheduled=new Map<string,{branchId:string;checkpointId:string;zoneId?:string}>()
+  readonly contextObservers=new Set<(sessionId:string)=>void>()
+  private contextChanged(sessionId:string) {
+    for (const notify of this.contextObservers) notify(sessionId)
+  }
   constructor(
     readonly db: DatabaseSync,
     readonly extension: KomaApp<S>,
@@ -158,7 +163,7 @@ export class Ledger<S> {
       const scope={sessionId:String(first.sessionId),branchId:String(first.branchId),clientRequestId:String(first.clientRequestId),
         mountId:String(first.mountId),mountEpoch:Number(first.mountEpoch)}
       this.journal.publish(this.journal.append(scope,id,'compaction',data))
-    })
+    },sessionId=>this.contextChanged(sessionId))
   }
   private readonly statements = new Map<string, StatementSync>()
   private statement(sql: string) {
@@ -423,6 +428,59 @@ export class Ledger<S> {
     const point = path.find(row => row.id === checkpointId)
     if (!point) return reject('INVALID_ACTION')
     return {path, point}
+  }
+  private modelAccess(binding=this.settings?.capture()) {
+    return binding?.mode==='mock' && this.models ? this.models : binding?.models ?? this.models
+  }
+  private scheduledHere(scope:Identity,head:string) {
+    const entry=this.scheduled.get(scope.sessionId)
+    return !!entry && entry.branchId===scope.branchId && this.inCurrentRun(head,entry.checkpointId)
+  }
+  inspectContext(scope:Identity,head:string) {
+    this.checkHead(scope,head)
+    const agent=this.extension.agent
+    if (!agent?.stateVfs) return null
+    const models=this.modelAccess()
+    const info=this.compactor.inspect(head,models)
+    const state=this.readCheckpoint(head)
+    const queued=this.scheduledHere(scope,head)
+    const busy=[...this.active.values()].some(t=>sameMount(t.scope,scope))
+    const decision=agent.decision?.(state)
+    // A submitted scene can have no active zone while its other half is still outstanding.
+    const open=!!this.extension.activeZone?.(state) || !!agent.pending?.(state) ||
+      !!this.statement(`${runPath}
+        SELECT 1 FROM lineage l JOIN floors f ON l.id=f.checkpointId
+        WHERE json_extract(f.presentation,'$.facts.closes') IS NOT NULL
+          AND l.depth<COALESCE((SELECT min(p.depth) FROM lineage p JOIN gm_joins j ON p.id=j.checkpointId),
+            (SELECT count(*) FROM lineage))
+        LIMIT 1`).get(head) || (!!decision && !this.hasConfirmation(scope.sessionId,head,decision))
+    const disabled=!models ? 'GM 模型未绑定' : !open && busy ? '本轮执行中' :
+      !open && !info.hasRecords ? '暂无新增记录' : ''
+    return {...info,open,queued,disabled,mock:!!models?.mock}
+  }
+  inspectArchive(scope:Identity,head:string,cut:string,number?:number) {
+    this.checkHead(scope,head)
+    if (!this.extension.agent?.stateVfs) return reject('INVALID_ACTION')
+    return this.compactor.archive(head,cut,number) ?? reject('INVALID_ACTION')
+  }
+  manageContext(scope:Identity,head:string,action:'start'|'schedule'|'cancel'|'stop',jobId?:string) {
+    const info=this.inspectContext(scope,head)
+    if (!info) return reject('INVALID_ACTION')
+    if (action==='stop') {
+      if (!jobId || !this.compactor.stop(head,jobId)) return reject('INVALID_ACTION')
+    } else if (action==='cancel') {
+      if (info.queued) this.scheduled.delete(scope.sessionId)
+    } else if (!info.job && !info.queued) {
+      if (info.disabled || info.open!==(action==='schedule')) return reject('INVALID_ACTION')
+      if (action==='schedule') {
+        const zoneId=this.extension.activeZone?.(this.readCheckpoint(head))?.zoneId
+        this.scheduled.set(scope.sessionId,{branchId:scope.branchId,checkpointId:head,zoneId})
+      } else {
+        void this.compactor.manual(head,this.modelAccess()!).catch(error=>console.error('调度压缩失败',error))
+      }
+    }
+    this.contextChanged(scope.sessionId)
+    return {accepted:true}
   }
   inspectRun(scope: Identity, checkpointId: string) {
     const {path, point} = this.inspectionPoint(scope, checkpointId)
@@ -703,7 +761,7 @@ export class Ledger<S> {
   }
   private async start(c:Command, background=false, join?: (s:S)=>boolean) {
     const binding=this.settings?.capture()
-    const models=binding?.mode==='mock' && this.models ? this.models : binding?.models ?? this.models
+    const models=this.modelAccess(binding)
     const ticket=this.journal.begin(c,reject,binding && {mode:binding.mode,revision:binding.revision}, () => {
       if (background || !this.extension.describePlayer) return
       const head = this.current(c).checkpointId
@@ -743,6 +801,9 @@ export class Ledger<S> {
   }
   pendingError(sessionId: string) { return this.pendingFailure(this.session(sessionId))?.decisionId }
   private refresh(s: Snapshot) {
+    const queued=this.scheduled.get(s.sessionId)
+    if (queued && (!this.scheduledHere(s,s.checkpointId) || (s.activeZone && s.activeZone.zoneId!==queued.zoneId)))
+      this.scheduled.delete(s.sessionId)
     for (const {controller,scope} of this.active.values())
       if (scope.sessionId===s.sessionId && !sameMount(scope,s)) controller.abort()
     if ((!this.settings && !this.models) || !this.extension.agent?.pending) return
@@ -794,9 +855,10 @@ export class Ledger<S> {
     if (!models && !(this.demo && policy.lane==='direct_writer')) return reject('UNAVAILABLE')
     {
       const line=policy.lane==='agent' && n?.stateVfs && models
-        ? await this.compactor.prepare(head,ticket.executionId,models,controller.signal) : undefined
+        ? await this.compactor.prepare(head,models,controller.signal) : undefined
       const staged=await runAgent(this.extension,state,event,policy,models,controller.signal,
-        (kind,data)=>this.journal.event(ticket,kind,data),n?.stateVfs ? workingMemory(this.db,head,n,event) : undefined,line)
+        (kind,data)=>this.journal.event(ticket,kind,data),n?.stateVfs ? workingMemory(this.db,head,n,event) : undefined,line,
+        line && models ? ()=>this.compactor.emergency(head,ticket.executionId,models,controller.signal) : undefined)
       const persist=()=>{
         controller.signal.throwIfAborted()
         return this.commit(ticket,join,staged,head,models)
@@ -926,8 +988,16 @@ export class Ledger<S> {
       return {receipt,snapshot:this.view(c.sessionId),event,joined:outcome?.sceneJoined}
     })
     this.journal.publish(result.event)
-    if (result.joined && models && this.extension.agent?.stateVfs)
-      void this.compactor.afterJoin(result.receipt.checkpointId,models).catch(error=>console.error('调度压缩失败',error))
+    if (result.joined && this.extension.agent?.stateVfs) {
+      const head=result.receipt.checkpointId
+      const queued=this.scheduledHere(result.snapshot,head)
+      if (queued) this.scheduled.delete(c.sessionId)
+      const access=queued ? this.modelAccess() : models
+      if (access) {
+        const run=queued ? this.compactor.manual(head,access) : this.compactor.afterJoin(head,access)
+        void run.catch(error=>console.error('调度压缩失败',error))
+      }
+    }
     for (const notify of this.observers) {
       try { notify(result.snapshot,result.receipt) } catch (error) { console.error('视图订阅推送失败',error) }
     }

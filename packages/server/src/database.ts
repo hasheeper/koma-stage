@@ -136,6 +136,10 @@ export function database(path: string) {
       checkpointId TEXT NOT NULL REFERENCES checkpoints(id), version INTEGER NOT NULL,
       baseline TEXT NOT NULL, refs TEXT NOT NULL CHECK(json_valid(refs)), reason TEXT NOT NULL,
       PRIMARY KEY(checkpointId,version)) STRICT;
+    CREATE TABLE IF NOT EXISTS gm_compactions (
+      id TEXT PRIMARY KEY, checkpointId TEXT NOT NULL REFERENCES checkpoints(id),
+      report TEXT NOT NULL CHECK(json_valid(report))) STRICT;
+    CREATE INDEX IF NOT EXISTS gm_compaction_points ON gm_compactions(checkpointId);
     CREATE TABLE IF NOT EXISTS summaries (
       coveredThroughCheckpointId TEXT NOT NULL REFERENCES checkpoints(id),perspectiveScope TEXT NOT NULL,
       summaryVersion INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(coveredThroughCheckpointId,perspectiveScope,summaryVersion));`)

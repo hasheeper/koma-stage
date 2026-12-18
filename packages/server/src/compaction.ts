@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto'
+import { runPath } from './causality'
+import { gmBudget, toolTokens } from './gm-budget'
 import type { DatabaseSync } from 'node:sqlite'
-import { generateText, type ModelMessage, type ToolSet } from 'ai'
-import { z, type Json, type KomaApp } from '@koma/protocol'
+import { generateText, type ModelMessage } from 'ai'
+import { type Json, type KomaApp } from '@koma/protocol'
 import { estimateTokens } from '@koma/protocol/state-vfs'
 import { transaction } from './database'
 import { declarations, gmCatalog, gmSystem } from './gm-catalog'
 import { errorDetail, wire, type ModelAccess } from './models'
-import { baseline, loadLine, replay, sources, summaryVersion, type Line, type Reference } from './timeline'
+import { baseline, loadLine, readRecord, replay, sources, summaryVersion, type Line, type Reference } from './timeline'
 import { workingMemory } from './working-memory'
 
 export const compactionPrompt = `把截至归档检查点的记录整理为一份《交接备忘录》，供后续调度接续使用。
@@ -38,8 +41,9 @@ export const compactionPrompt = `把截至归档检查点的记录整理为一�
 用一两句话说明归档检查点停在哪个节点及紧邻的现场状态，保留情绪余温，不替玩家预设下一步路线。`
 
 const headings = [...compactionPrompt.matchAll(/^【.+】$/gm)].map(match=>match[0])
+const incompleteMemo = (finish:string) => '压缩响应未正常结束：'+finish
 export function extractMemo(raw:string, finish:string, maxRef:number) {
-  if (finish!=='stop') throw Error('压缩响应未正常结束：'+finish)
+  if (finish!=='stop') throw Error(incompleteMemo(finish))
   const body=raw.trim().match(/^<memo>([\s\S]+)<\/memo>$/)?.[1].trim()
   if (!body || /<\/?(?:memo|tool_call)\b/i.test(body)) throw Error('压缩需要单一完整的 memo 正文')
   const sections=body.split(/^(【.+】)\s*$/gm)
@@ -55,7 +59,25 @@ export function extractMemo(raw:string, finish:string, maxRef:number) {
   return body
 }
 
-type Reason='scene'|'emergency'
+type Reason='scene'|'emergency'|'manual'
+type Job = {
+  id:string
+  head:string
+  reason:Reason
+  controller:AbortController
+  done:Promise<void>
+}
+type Report = {
+  mode:'native_tail'|'independent'
+  maxOutputTokens?:number
+  status:'done'|'failed'|'stopped'
+  reason:Reason
+  before:number
+  after?:number
+  error?:string
+  usage:Json[]
+  mock:boolean
+}
 type Audit=(executionId:string,data:Json)=>void
 const tokens=(value:unknown)=>estimateTokens(JSON.stringify(value))
 
@@ -85,9 +107,10 @@ function material<S>(db:DatabaseSync,app:KomaApp<S>,line:Line,head:string) {
 }
 
 export class Compactor<S> {
-  private readonly active=new Map<string,Promise<void>>()
-  private toolCost?:number
-  constructor(private db:DatabaseSync,private app:KomaApp<S>,private read:(id:string)=>S,private audit:Audit) {}
+  private readonly active=new Map<string,Job>()
+  private readonly costs=new Map<boolean,number>()
+  constructor(private db:DatabaseSync,private app:KomaApp<S>,private read:(id:string)=>S,
+    private audit:Audit,private changed:(sessionId:string)=>void) {}
 
   seed(id:string,state:S) {
     const agent=this.app.agent
@@ -104,118 +127,233 @@ export class Compactor<S> {
     return loadLine(this.db,head)
   }
 
+  private estimate(head:string, line:Line, models?:ModelAccess) {
+    const agent=this.app.agent!
+    const text=models?.gmCapacity?.toolTransport==='text_compat'
+    const system=gmSystem(agent.skill)
+    const history=replay(line,text)
+    let tools=this.costs.get(text)
+    if (tools===undefined) {
+      const memory=workingMemory(this.db,head,agent,{action:'compaction',payload:null,clientRequestId:head})
+      tools=toolTokens(gmCatalog(agent,{...agent.tools,...memory.tools}),text)
+      this.costs.set(text,tools)
+    }
+    const last=line.turns.at(-1)?.id
+    const unseen=sources(this.db,agent,head,last ?? line.anchor,false,!!last)
+    const base=tokens(history.slice(0,1))
+    const records=tokens(history)-base+(unseen.length ? tokens(unseen) : 0)
+    const parts={system:estimateTokens(system),tools,base,records}
+    const total=parts.system+tools+base+records
+    return {history,system,hasRecords:!!last || !!unseen.length,
+      meter:{...gmBudget(models?.gmCapacity),parts,total}}
+  }
+
+  inspect(head:string,models?:ModelAccess) {
+    const line=this.line(head)
+    const {meter,hasRecords}=this.estimate(head,line,models)
+    const rows=this.db.prepare(`${runPath}
+      SELECT l.id,c.label,a.reason,json_array_length(a.refs) AS count,
+        (SELECT report FROM gm_compactions WHERE checkpointId=l.id AND json_extract(report,'$.status')='done'
+          ORDER BY rowid DESC LIMIT 1) AS report
+      FROM lineage l JOIN checkpoints c ON c.id=l.id JOIN gm_anchors a ON a.checkpointId=l.id
+      WHERE a.version=? AND a.reason<>'run' ORDER BY l.depth DESC`).all(head,summaryVersion)
+    const archives=rows.map(row=>{
+      const legacy=row.report ? undefined : this.db.prepare(`SELECT data FROM execution_events WHERE kind='compaction'
+        AND json_extract(data,'$.coveredThroughCheckpointId')=? AND json_extract(data,'$.status')='done' LIMIT 1`).get(row.id)
+      const report=JSON.parse(String(row.report || legacy?.data || '{}')) as Partial<Report>
+      return {id:String(row.id),label:String(row.label),count:Number(row.count),reason:String(row.reason),
+        before:report.before,after:report.after,usage:report.usage,mock:report.mock}
+    })
+    const prior=this.db.prepare(`${runPath}
+      SELECT report FROM gm_compactions c JOIN lineage l ON c.checkpointId=l.id
+      WHERE l.depth < (SELECT depth FROM lineage WHERE id=?) ORDER BY c.rowid DESC LIMIT 1`).get(head,line.anchor)
+    const last=prior && JSON.parse(String(prior.report)) as Report
+    const job=this.running(head)
+    return {meter,hasRecords,archives,anchor:line.anchor,
+      failure:last?.status==='failed' ? last.error : undefined,
+      job:job && {id:job.id,reason:job.reason,head:job.head}}
+  }
+
+  archive(head:string,cut:string,number?:number) {
+    const row=this.db.prepare(`${runPath}
+      SELECT a.baseline,a.refs FROM lineage l JOIN gm_anchors a ON a.checkpointId=l.id
+      WHERE l.id=? AND a.reason<>'run' AND a.version=?`).get(head,cut,summaryVersion)
+    if (!row) return
+    const refs:Reference[]=JSON.parse(String(row.refs))
+    if (number!==undefined) {
+      if (!refs[number-1]) return
+      return {record:readRecord(this.db,cut,this.app.agent!,number)}
+    }
+    const labels=new Map(this.db.prepare(`${runPath} SELECT l.id,c.label FROM lineage l
+      JOIN checkpoints c ON c.id=l.id`).all(cut).map(r=>[String(r.id),String(r.label)]))
+    return {memo:String(JSON.parse(String(row.baseline)).memo),
+      sources:refs.map(ref=>({label:labels.get(ref.checkpointId),episode:!!ref.episodeId}))}
+  }
+
+  private running(head:string) {
+    if (!this.active.size) return
+    const path=this.db.prepare(`${runPath} SELECT id FROM lineage ORDER BY depth`).all(head)
+    for (const {id} of path) {
+      const job=this.active.get(String(id))
+      if (job) return job
+    }
+  }
+
+  stop(head:string,id:string) {
+    const job=this.running(head)
+    if (!job || job.id!==id) return false
+    job.controller.abort()
+    return true
+  }
+
+  async manual(head:string,models:ModelAccess) {
+    return this.attempt(head,undefined,models,'manual')
+  }
+
+  private lastReport(head:string):Report | undefined {
+    const row=this.db.prepare('SELECT report FROM gm_compactions WHERE checkpointId=? ORDER BY rowid DESC LIMIT 1').get(head)
+    return row && JSON.parse(String(row.report))
+  }
+
   async afterJoin(head:string,models:ModelAccess) {
     const line=this.line(head)
     if (line.join?.id===head) await this.attempt(head,line.join.executionId,models,'scene')
   }
 
-  async prepare(head:string,executionId:string,models:ModelAccess,signal:AbortSignal) {
+  async prepare(head:string,models:ModelAccess,signal:AbortSignal) {
+    const job=this.running(head)
+    if (job) await job.done
+    signal.throwIfAborted()
     let line=this.line(head)
-    if (line.join) {
-      // A failed or interrupted summary is retried against that exact committed cut.
+    if (line.join && !job) {
+      if (this.lastReport(line.join.id)?.status==='stopped') return line
       await this.attempt(line.join.id,line.join.executionId,models,'scene')
-      signal.throwIfAborted()
       line=this.line(head)
     }
-    if (line.anchor!==head) {
-      await this.attempt(head,executionId,models,'emergency',signal)
-      signal.throwIfAborted()
-      line=this.line(head)
-    }
+    signal.throwIfAborted()
     return line
   }
 
-  private attempt(head:string,executionId:string,models:ModelAccess,reason:Reason,signal=AbortSignal.timeout(600_000)) {
-    const running=this.active.get(head)
-    if (running) return running
-    const job=this.compact(head,executionId,models,reason,signal).finally(()=>this.active.delete(head))
-    this.active.set(head,job)
-    return job
+  async emergency(head:string,executionId:string,models:ModelAccess,signal:AbortSignal) {
+    await this.attempt(head,executionId,models,'emergency',signal)
+    signal.throwIfAborted()
+    return this.line(head)
   }
 
-  private async compact(head:string,executionId:string,models:ModelAccess,reason:Reason,signal:AbortSignal) {
+  private attempt(head:string,executionId:string|undefined,models:ModelAccess,reason:Reason,signal?:AbortSignal) {
+    const existing=this.running(head)
+    if (existing) return existing.done
+    const line=this.line(head)
+    if (line.anchor===head) return
+    const estimate=this.estimate(head,line,models)
+    const {meter,hasRecords}=estimate
+    if (!hasRecords || (reason==='scene' && meter.total<meter.limit*0.7)) return
+    const sessionId=String(this.db.prepare('SELECT sessionId FROM checkpoints WHERE id=?').get(head)!.sessionId)
+    const controller=new AbortController()
+    const id=randomUUID()
+    const lifetime=AbortSignal.any([controller.signal,AbortSignal.timeout(600000),...(signal ? [signal] : [])])
+    const done=Promise.resolve().then(()=>this.compact(job,executionId,models,lifetime,line,estimate)).finally(()=>{
+      this.active.delete(head)
+      this.changed(sessionId)
+    })
+    const job:Job={id,head,reason,controller,done}
+    this.active.set(head,job)
+    this.changed(sessionId)
+    return done
+  }
+
+  private async compact(job:Job,executionId:string|undefined,models:ModelAccess,signal:AbortSignal,
+    line:Line,estimate:ReturnType<Compactor<S>['estimate']>) {
+    const {head,id,reason}=job
+    const {meter,history,system}=estimate
     const db=this.db
     const agent=this.app.agent!
-    const line=loadLine(db,head)
-    if (line.anchor===head) return
-    const report=(data:object)=>{
-      if (db.isOpen) this.audit(executionId,wire({reason,coveredThroughCheckpointId:head,
-        perspectiveScope:'gm',summaryVersion,...data}))
-    }
+    const {total:before,window}=meter
+    const toolCost=meter.parts.tools
     const usage:Json[]=[]
-    let before=0
-    let mode='independent'
+    let mode:Report['mode']='independent'
+    let maxOutputTokens=models.gmCapacity?.maxOutputTokens
+    const report=(result:Pick<Report,'status'|'error'|'after'>)=>{
+      const data={id,reason,mode,before,usage,maxOutputTokens,mock:!!models.mock,coveredThroughCheckpointId:head,
+        perspectiveScope:'gm',summaryVersion,...result}
+      db.prepare('INSERT INTO gm_compactions VALUES(?,?,?)').run(id,head,JSON.stringify(data))
+      return data
+    }
     try {
+      signal.throwIfAborted()
       const capacity=models.gmCapacity
-      const window=capacity?.contextWindow ?? 128_000
-      const reserve=Math.min(capacity?.maxOutputTokens ?? 8192,Math.floor(window/4))
-      const history=replay(line,capacity?.toolTransport==='text_compat')
-      const system=gmSystem(agent.skill)
-      const event={action:'compaction',payload:null,clientRequestId:executionId}
-      const memory=workingMemory(db,head,agent,event)
-      const catalog=gmCatalog(agent,{...agent.tools,...memory.tools})
-      const tools=declarations(catalog)
-      const toolCost=this.toolCost ??= tokens(Object.fromEntries([...catalog].map(([name,spec])=>[name,
-        {description:spec.description,parameters:z.toJSONSchema(spec.schema,{io:'input'})}])))
-      const last=line.turns.at(-1)?.id
-      const unseen=sources(db,agent,head,last ?? line.anchor,false,!!last)
-      before=estimateTokens(system)+tokens(history)+tokens(unseen)+toolCost
-      const limit=window-reserve
-      if (before < limit*(reason==='scene' ? 0.7 : 0.9)) return
       const {entries,refs}=material(db,this.app,line,head)
       if (!entries.length) return
+      const previous = reason === 'manual' ? this.lastReport(head) : undefined
+      const retry = previous?.status === 'failed' && previous.error === incompleteMemo('length')
+      if (retry && maxOutputTokens === undefined) {
+        const lastUsage = previous.usage?.at(-1) as {outputTokens?: {total?: number}} | undefined
+        const lastOutput = lastUsage?.outputTokens?.total ?? previous.maxOutputTokens ?? 0
+        maxOutputTokens = Math.max(16_384, 2 * lastOutput)
+      }
+
       const state=this.read(head)
       const catalogBooks=this.app.readLoreCatalog?.() ?? []
-      const initial=JSON.parse(line.baseline)
       const target=JSON.parse(baseline(agent,state,catalogBooks,head))
       const boundary={checkpointId:head,context:target.context}
       const tail=compactionPrompt+'\n'+JSON.stringify({归档边界:boundary,本段新增记录索引:entries.map(e=>[e.ref,e.index])})
-      const request=async (system:string,messages:ModelMessage[],maxRef:number,native?:ToolSet)=>{
-        const settings=models('gm','compaction',signal,(kind,data)=>{
-          if (kind==='model_response') usage.push((data as {usage:Json}).usage)
-        },{left:1})
-        const available=window-estimateTokens(system)-tokens(messages)-(native ? toolCost : 0)-128
-        if (available<=0) throw Error('单项记录超过压缩窗口')
-        const response=await generateText({model:settings.model,system,messages,
-          ...(native && {tools:native,toolChoice:'none' as const}),
-          maxOutputTokens:Math.min(reserve,available),maxRetries:0,abortSignal:settings.abortSignal})
-        if (response.toolCalls.length) throw Error('压缩期间禁止执行工具')
-        return extractMemo(response.text,response.finishReason,maxRef)
-      }
-      let memo:string
-      if (capacity && capacity.toolTransport!=='text_compat' && before+estimateTokens(tail)<limit*0.96) {
+      // Retry the same complete material even if the host's default window has grown.
+      const limit = window - (maxOutputTokens ?? meter.output)
+      const native = capacity && capacity.toolTransport !== 'text_compat' &&
+        !(retry && previous.mode === 'independent') && before + estimateTokens(tail) < limit * 0.96
+      let messages:ModelMessage[]
+      if (native) {
         mode='native_tail'
-        memo=await request(system,[...history,{role:'user',content:tail}],refs.length,tools)
+        messages=[...history,{role:'user',content:tail}]
       } else {
-        memo=initial.memo ?? ''
-        let start=0
-        while (start<entries.length) {
-          const records:[string,Json][]=[]
-          const input=()=>JSON.stringify({上次交接:memo,本段新增记录:records,
-            归档边界: start+records.length===entries.length ? boundary : records.at(-1)?.[0]})
-          const budget=limit*0.95-estimateTokens(compactionPrompt)-tokens(boundary)-estimateTokens(memo)
-          let size=0
-          for (const entry of entries.slice(start)) {
-            size+=tokens(entry.data)+12
-            if (records.length && size>budget) break
-            records.push([entry.ref,entry.data])
-          }
-          memo=await request(compactionPrompt,[{role:'user',content:input()}],line.refs.length+start+records.length)
-          start+=records.length
-        }
+        const content=JSON.stringify({
+          上次交接:JSON.parse(line.baseline).memo ?? '',
+          本段新增记录:entries.map(entry=>[entry.ref,entry.data]),
+          归档边界:boundary,
+        })
+        messages=[{role:'user',content}]
       }
+      const instructions=native ? system : compactionPrompt
+      const settings=models('gm','compaction',signal,(kind,data)=>{
+        if (kind==='model_start') usage.push(null)
+        if (kind==='model_response') usage[usage.length-1]=(data as {usage?:Json}).usage ?? null
+      },{left:1})
+      const memory=native && workingMemory(db,head,agent,{action:'compaction',payload:null,clientRequestId:id})
+      const tools=memory && declarations(gmCatalog(agent,{...agent.tools,...memory.tools}))
+      if (meter.configured && maxOutputTokens && capacity?.maxOutputTokens === undefined) {
+        const available=window-estimateTokens(instructions)-tokens(messages)-(native ? toolCost : 0)-128
+        if (available<=0) throw Error('压缩材料超过已配置的上下文窗口')
+        maxOutputTokens=Math.min(maxOutputTokens,available)
+      }
+      const lifetime=settings.abortSignal
+      const pending=generateText({model:settings.model,system:instructions,messages,
+        ...(tools && {tools,toolChoice:'none' as const}),
+        maxOutputTokens,maxRetries:0,abortSignal:lifetime})
+      // Some providers resolve after cancellation. Release waiters immediately and ignore that response.
+      let stop!:()=>void
+      const stopped=new Promise<never>((_,reject)=>{
+        stop=()=>reject(lifetime.reason)
+        if (lifetime.aborted) stop()
+        else lifetime.addEventListener('abort',stop,{once:true})
+      })
+      const response=await Promise.race([pending,stopped]).finally(()=>lifetime.removeEventListener('abort',stop))
+      if (response.toolCalls.length) throw Error('压缩期间禁止执行工具')
+      const memo=extractMemo(response.text,response.finishReason,refs.length)
       signal.throwIfAborted()
       if (!db.isOpen) return
       const frozen=JSON.stringify({...target,memo})
-      transaction(db,()=>{
+      const after=meter.parts.system+toolCost+tokens([{role:'user',content:frozen}])
+      const outcome=transaction(db,()=>{
         const inserted=db.prepare('INSERT OR IGNORE INTO summaries VALUES(?,?,?,?)').run(head,'gm',summaryVersion,memo)
-        if (inserted.changes)
-          db.prepare('INSERT INTO gm_anchors VALUES(?,?,?,?,?)').run(head,summaryVersion,frozen,JSON.stringify(refs),reason)
+        if (!inserted.changes) return
+        db.prepare('INSERT INTO gm_anchors VALUES(?,?,?,?,?)').run(head,summaryVersion,frozen,JSON.stringify(refs),reason)
+        return report({status:'done',after})
       })
-      report({mode,before,after:estimateTokens(system)+toolCost+estimateTokens(frozen),usage,memo,status:'done'})
+      if (executionId && outcome) this.audit(executionId,wire({...outcome,memo}))
     } catch (error) {
-      report({mode,before,usage,status:'failed',error:errorDetail(error).message})
-      signal.throwIfAborted()
+      if (!db.isOpen) return
+      const outcome=report({status:signal.aborted && signal.reason?.name!=='TimeoutError'?'stopped':'failed',error:errorDetail(error).message})
+      if (executionId) this.audit(executionId,wire(outcome))
     }
   }
 }

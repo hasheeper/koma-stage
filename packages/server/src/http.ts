@@ -17,6 +17,10 @@ const slotChange=folioRequest.pick({slot:true,version:true,note:true,expectedChe
   .extend({operation:z.enum(['save','note','delete'])})
 const lookupBody = identity.extend({ sourceBranchId: z.string(), clientRequestId: z.string() })
 const inspectionBody = identity.extend({ checkpointId: z.string().min(1) })
+const contextAction=inspectionBody.extend({action:z.enum(['start','schedule','cancel','stop']),jobId:z.uuid().optional()})
+const archiveBody=inspectionBody.extend({cut:z.string().min(1),number:z.int().positive().optional()})
+export type ContextInspection = NonNullable<ReturnType<Ledger<unknown>['inspectContext']>>
+export type ArchiveInspection = ReturnType<Ledger<unknown>['inspectArchive']>
 const turnsBody = inspectionBody.extend({episodeId:z.string().min(1)})
 export type { Episode, Change } from './causality'
 export type { StateReference } from './state-references'
@@ -91,6 +95,18 @@ export function api<S>(
   })
   return app
     .route('/',settingsApi(inspector ? ledger.settings : undefined))
+    .post('/api/inspection/context',point,c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.inspectContext(input,input.checkpointId))
+    })
+    .post('/api/inspection/compact',validator('json',(raw,c)=>inspect(contextAction.parse(raw),c)),c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.manageContext(input,input.checkpointId,input.action,input.jobId))
+    })
+    .post('/api/inspection/archive',validator('json',(raw,c)=>inspect(archiveBody.parse(raw),c)),c=>{
+      const input=c.req.valid('json')
+      return c.json(ledger.inspectArchive(input,input.checkpointId,input.cut,input.number))
+    })
     .post('/api/inspection/run',point,c=>{
       const input=c.req.valid('json')
       return c.json(ledger.inspectRun(input,input.checkpointId))
@@ -239,6 +255,10 @@ export function api<S>(
         const sendActivity = (message: SurfaceActivity) => {
           if (mount && sameMount(mount, message)) void stream.writeSSE({event:'activity',data:JSON.stringify(message)}).catch(finish)
         }
+        const contextChanged=(id:string)=>{
+          if (id===sessionId) void stream.writeSSE({event:'context',data:'{}'}).catch(finish)
+        }
+        if (inspector) ledger.contextObservers.add(contextChanged)
         if (inspector) ledger.journal.observers.add(execution)
         if (activity) listeners.add(sendActivity)
         const changed=(value:import('./settings-contract').PublicSettings)=>{
@@ -255,6 +275,7 @@ export function api<S>(
           await ended
         } finally {
           ledger.settings?.observers.delete(changed)
+          ledger.contextObservers.delete(contextChanged)
           ledger.journal.observers.delete(execution)
           listeners.delete(sendActivity)
           unsubscribe()

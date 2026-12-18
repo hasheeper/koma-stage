@@ -1,5 +1,6 @@
 import { generateText, type ModelMessage } from 'ai'
 import { z, type Json } from '@koma/protocol'
+import { textProtocol } from './gm-budget'
 import { wire, type Emit } from './models'
 
 export type ToolSpec = { description: string; schema: z.ZodObject }
@@ -9,18 +10,6 @@ type Settings = Pick<Parameters<typeof generateText>[0],
 
 const closingTag = '</tool_call>'
 export class TextToolError extends Error {}
-
-function protocol(tools: ToolCatalog) {
-  const definitions = Array.from(tools, ([name, spec]) => {
-    const { $schema, ...parameters } = z.toJSONSchema(spec.schema, { io: 'input' })
-    return { name, description: spec.description, parameters }
-  })
-  return [
-    '每次调用只输出一个 <tool_call name="工具名">{"参数名":"参数值"}</tool_call>，参数为 JSON 对象。',
-    '宿主用 <tool_result> 返回结果。收到 error="true" 时仅修正该次调用。可调用工具如下。',
-    JSON.stringify(definitions),
-  ].join('\n')
-}
 
 // Stop scanning reasoning at the first real call. Tag-like text inside its JSON is data.
 function firstCall(text: string) {
@@ -66,6 +55,7 @@ type TextTask = {
   tools: ToolCatalog
   declarations?: ToolCatalog
   history?: ModelMessage[]
+  prepareMessages?: (messages: ModelMessage[]) => Promise<ModelMessage[]>
   maxSteps: number
   stopAfter?: string
   execute: (name: string, input: Record<string, unknown>, assistantText: string) => Promise<Json>
@@ -74,7 +64,7 @@ type TextTask = {
 
 export async function runTextTools(task: TextTask) {
   const { settings, tools, stopAfter, maxSteps } = task
-  const system = [task.instructions, protocol(task.declarations ?? tools)].filter(Boolean).join('\n\n')
+  const system = [task.instructions, textProtocol(task.declarations ?? tools)].filter(Boolean).join('\n\n')
   const messages: ModelMessage[] = [...(task.history ?? [])]
   let next = task.prompt
   let repaired = false
@@ -82,16 +72,18 @@ export async function runTextTools(task: TextTask) {
     const required = step === maxSteps - 1 ? stopAfter : undefined
     if (required) next += '\n这是最后一步，请立即调用 ' + required + ' 提交结果。'
     messages.push({ role: 'user', content: next })
-    const reply = await generateText({ ...settings, system, messages, stopSequences: [closingTag] })
+    const prepared=task.prepareMessages ? await task.prepareMessages(messages) : messages
+    const reply = await generateText({ ...settings, system, messages:prepared, stopSequences: [closingTag] })
     settings.abortSignal?.throwIfAborted()
     const { visible, tag, body, closed } = firstCall(reply.text)
-    if (!tag && !stopAfter) return { text: visible, finishReason: reply.finishReason }
+    if (!tag && !stopAfter && reply.finishReason !== 'length') return { text: visible, finishReason: reply.finishReason }
 
     const name = tag.match(/^<tool_call\s+name\s*=\s*(["'])([^"'<>\s]+)\1\s*>$/i)?.[2]
     const spec = name && tools.get(name)
     const prefix = visible + tag + body
     let input: Record<string, unknown>
     try {
+      if (reply.finishReason === 'length') throw Error('工具调用达到输出上限，已截断。')
       if (!name || !spec) throw Error('请使用本次任务声明的工具名和完整的 tool_call 标签。')
       if (required && name !== required) throw Error('最后一步必须调用 ' + required + '。')
       if (!closed && reply.finishReason !== 'stop') throw Error('工具调用被截断，请重新提交完整参数。')

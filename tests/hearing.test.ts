@@ -86,6 +86,33 @@ it.each([true,false])('binds a custom decision on the current lineage, player fi
   } finally {release();await dispose()}
 })
 
+it('keeps compaction private, isolates a reservation on fork and waits for the second receipt',async()=>{
+  const {ledger,info,view,issue,dispose,release}=await delayedHearing()
+  try {
+    ledger.mount('local','court')
+    await issue('convene')
+    const {snapshot}=await issue('question')
+    const read=()=>ledger.inspectContext(view(),view().checkpointId)!
+    const play=api(ledger,info,'/surface','local',false)
+    const denied=await play.request('/api/inspection/compact',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({...snapshot,action:'schedule'})})
+    expect(denied.status).toBe(409)
+    expect(read().queued).toBe(false)
+    expect(()=>ledger.manageContext(snapshot,snapshot.checkpointId,'start')).toThrow()
+    ledger.manageContext(snapshot,snapshot.checkpointId,'schedule')
+    await issue('fork',{sourceCheckpointId:snapshot.checkpointId})
+    expect(read().queued).toBe(false)
+    const {receipt}=await issue('answer')
+    await issue('sign',{docket:receipt.facts!.closes!})
+    expect(read()).toMatchObject({open:true,archives:[]})
+    ledger.manageContext(view(),view().checkpointId,'schedule')
+    expect(read().queued).toBe(true)
+    release()
+    await expect.poll(()=>read().archives).toHaveLength(1)
+    expect(read()).toMatchObject({queued:false,open:false,archives:[{reason:'manual',id:view().checkpointId}]})
+  } finally {release();await dispose()}
+})
+
 it('rolls back a missing zone or settlement record even when the entire facts field is omitted',async()=>{
   const {ledger,issue,view,dispose}=await hearingFixture()
   try {

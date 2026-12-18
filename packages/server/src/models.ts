@@ -7,6 +7,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z, type EventKind, type Json } from '@koma/protocol'
 import { estimateTokens } from '@koma/protocol/state-vfs'
+import { gmBudget } from './gm-budget'
 import { callTuning, toolTransport } from './settings-contract'
 
 const binding = z.object({
@@ -136,10 +137,19 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
           async wrapGenerate({ params }) {
             const promptTokens = estimateTokens(JSON.stringify(params.prompt))
             const toolTokens = params.tools?.length ? estimateTokens(JSON.stringify(params.tools)) : 0
-            const remaining = b.contextWindow && b.contextWindow - promptTokens - toolTokens - (params.maxOutputTokens ?? b.maxOutputTokens ?? 0)
-            const contextEstimate = {promptTokens,toolTokens,remaining}
-            if (remaining !== undefined && remaining < 0) throw Error('本轮输入与预留输出超过模型上下文窗口')
+            const maxOutputTokens = params.maxOutputTokens
+            const window = b.contextWindow
+            const estimate = role === 'gm' ? gmBudget(b) : undefined
+            const input = promptTokens + toolTokens
+            const remaining = window !== undefined
+              ? window - input - (maxOutputTokens ?? 0)
+              : estimate && estimate.window - input - (maxOutputTokens ?? estimate.output)
+            const contextEstimate = {promptTokens, toolTokens, remaining, maxOutputTokens}
+            if (window !== undefined && input + (maxOutputTokens ?? 1) > window)
+              throw Error('本轮输入与输出超过已配置的上下文窗口 '+(input+(maxOutputTokens ?? 1)-window)+
+                ' tokens（消息 '+promptTokens+'，工具 '+toolTokens+'）。请缩短本轮输入或调整模型容量后重试。')
             // Retry one transport step only. Executed tools are never replayed.
+            let reply: Awaited<ReturnType<Model['doGenerate']>>
             let stepAttempts = 0
             const hasCompatibleTools = b.provider === 'openai-compatible' && b.endpoint!=='responses' && !options && params.tools?.some(tool=>tool.type==='function')
             let disableToolReasoning = hasCompatibleTools && toolsWithoutReasoning.has(key)
@@ -156,7 +166,7 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                   toolChoice: params.toolChoice, stopSequences: params.stopSequences }),
               )
               try {
-                const reply = await model.doGenerate({
+                reply = await model.doGenerate({
                   ...params,
                   providerOptions: providerOptions as typeof params.providerOptions,
                 })
@@ -180,7 +190,7 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                     responseId: reply.response?.id,
                   }),
                 )
-                return reply
+                break
               } catch (err) {
                 const api = APICallError.isInstance(err) ? err : undefined
                 const badOptions = !!api && [400,422].includes(api.statusCode ?? 0)
@@ -217,6 +227,15 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                 if (needsToolCorrection) disableToolReasoning = true
               }
             }
+            // The memo parser and text tool loop validate their own finish reasons.
+            // Reject other partial replies before the SDK executes tools or the Writer decodes them.
+            const checksFinish = role === 'gm' &&
+              (presetId === 'compaction' || (transport === 'text_compat' && params.stopSequences?.length))
+            if (reply.finishReason.unified === 'length' && !checksFinish) {
+              const source = role === 'gm' ? 'GM' : role === 'repair' ? '格式修复' : 'Writer'
+              throw Error(source + ' 响应达到输出上限，已截断。请检查模型最大输出或推理设置。')
+            }
+            return reply
           },
         },
       }),

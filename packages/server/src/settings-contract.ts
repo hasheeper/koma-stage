@@ -29,11 +29,18 @@ export const connection = z.strictObject({
   baseUrl: endpoint,
   apiKey: z.string().trim().optional(),
 })
-export const providerInput = connection.extend({ name, models: z.array(name) })
+export const capacity = z.object({
+  contextWindow: z.int().min(2).optional(),
+  maxOutputTokens: z.int().positive().optional(),
+})
+export const providerInput = connection.extend({
+  name, models: z.array(name),
+  capacities: z.array(capacity.extend({modelId:name})).optional(),
+})
 export const reasoningEffort = z.enum(['default','none','low','medium','high'])
 export const openAIEndpoint = z.enum(['chat','responses'])
 export const callTuning = z.object({ reasoningEffort: reasoningEffort.optional(), endpoint: openAIEndpoint.optional() })
-const binding = z.strictObject({ providerId: name, modelId: name, ...callTuning.shape })
+const binding = z.strictObject({ providerId: name, modelId: name, ...callTuning.shape, ...capacity.shape })
 export const slots = z.strictObject({
   gm: binding.nullable(),
   writer: binding.nullable(),
@@ -47,9 +54,15 @@ export const settingsInput = z.strictObject({
 })
 const savedSource = z.strictObject({ providerId: name })
 const draftSource = z.strictObject({ connection })
+const probeOptions = z.object({
+  role: z.enum(['gm','writer','fast']).optional(),
+  ...callTuning.shape,
+  maxOutputTokens: capacity.shape.maxOutputTokens.nullable(),
+})
+export type ProbeOptions = z.infer<typeof probeOptions>
 export const probe = z.union([
-  savedSource.extend({ modelId: name, role: z.enum(['gm','writer','fast']).optional(), ...callTuning.shape }),
-  draftSource.extend({ modelId: name, role: z.enum(['gm','writer','fast']).optional(), ...callTuning.shape }),
+  savedSource.extend({ modelId: name, ...probeOptions.shape }),
+  draftSource.extend({ modelId: name, ...probeOptions.shape }),
 ])
 export const discovery = z.union([savedSource, draftSource])
 export type ProviderInput = z.infer<typeof providerInput>
@@ -61,6 +74,7 @@ const publicProvider = providerInput
   .omit({ apiKey: true })
   .extend({ hasApiKey: z.boolean(), keySuffix: z.string().max(4) })
 export const publicSettings = z.strictObject({
+  defaultGmWindow: z.int().positive(),
   revision: z.int().nonnegative(),
   mode,
   slots,

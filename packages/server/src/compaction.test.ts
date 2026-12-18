@@ -6,7 +6,7 @@ import { defineKomaApp, z, type Json } from '@koma/protocol'
 import { compactionPrompt, extractMemo } from './compaction'
 import { database } from './database'
 import { Ledger } from './ledger'
-import { modelRunner } from './models'
+import { modelRunner, type Binding } from './models'
 import { response } from './model-fixture.test-support'
 import { loadLine, readRecord } from './timeline'
 
@@ -36,7 +36,8 @@ it('keeps RFC and runtime identical and rejects partial, fabricated or malformed
 })
 
 type Request=Parameters<MockLanguageModelV3['doGenerate']>[0]
-function fixture(transport:'native'|'text_compat', failFirst=false, hold?:Promise<void>) {
+function fixture(transport:'native'|'text_compat', failFirst:boolean|'length'=false, hold?:Promise<void>,
+  capacity: Pick<Binding,'contextWindow'|'maxOutputTokens'> = {contextWindow:24000,maxOutputTokens:5000}) {
   const db=database(':memory:')
   opened.push(db)
   const calls:Request[]=[], compact:Request[]=[]
@@ -47,28 +48,38 @@ function fixture(transport:'native'|'text_compat', failFirst=false, hold?:Promis
     agent:{
       skill:'static',
       stateVfs:({count})=>[{path:'/count',tier:'persistent',visibility:'public',persist:()=>count,read:{0:()=>count}}],
-      tools:{deliver:{
+      tools:{lookup:{
+        schema:z.strictObject({}),description:'lookup',
+        execute:()=>({value:'结果'.repeat(2300)}),
+      },deliver:{
         schema:z.strictObject({}),description:'deliver',
         execute:(_s,_input,event)=>({value:'delivered',mutation:{action:event.action,payload:event.payload}}),
       }},
       projectContext:({count})=>({count}),
       projectWriter:()=>{throw Error('unexpected Writer')},
       dispatch:(_s,event)=>event.action==='turn' ?
-        {lane:'agent',tools:['deliver'],stopAfter:'deliver',task:'task',maxSteps:2} : {lane:'reducer'},
+        {lane:'agent',tools:event.payload==='查阅' ? ['lookup','deliver'] : ['deliver'],stopAfter:'deliver',task:'task',maxSteps:2} : {lane:'reducer'},
     },
     apply:({count},action)=>({state:{count:count+1},result:null,sceneJoined:action==='joined',runStart:action==='newRun'}),
   })
-  const binding={model:'test',provider:'openai-compatible' as const,toolTransport:transport,contextWindow:24000,maxOutputTokens:5000}
+  const binding={model:'test',provider:'openai-compatible' as const,toolTransport:transport,...capacity}
   const runner=modelRunner({gm:binding,writer:binding},(_b,_role,preset)=>new MockLanguageModelV3({doGenerate:async args=>{
     if (preset==='compaction') {
       compact.push(args)
       if (hold) await hold
+      if (failFirst==='length' && compact.length===1) {
+        const truncated=response([{type:'text',text:'<memo>截断'}])
+        truncated.usage.outputTokens={total:8192,reasoning:7670,text:522}
+        truncated.finishReason={unified:'length',raw:'length'}
+        return truncated
+      }
       const text=failFirst && compact.length===1 ? '<memo>截断' : memo(compact.length)
       return response([{type:'text',text}])
     }
     calls.push(args)
-    if (transport==='native') return response([{type:'tool-call',toolName:'deliver',input:'{}',toolCallId:randomUUID()}])
-    return response([{type:'text',text:'<tool_call name="deliver">{}'}])
+    const toolName=calls.length===2 && JSON.stringify(args.prompt.at(-1)).includes('查阅') ? 'lookup' : 'deliver'
+    if (transport==='native') return response([{type:'tool-call',toolName,input:'{}',toolCallId:randomUUID()}])
+    return response([{type:'text',text:'<tool_call name="'+toolName+'">{}'}])
   }}))
   const ledger=new Ledger(db,app,'1',runner)
   const root=ledger.mount('s','m').checkpointId
@@ -139,6 +150,139 @@ it('keeps the old anchor on failure, retries only the handoff and carries refs t
   expect(compact).toHaveLength(4)
   expect(JSON.stringify(compact[3].prompt)).toContain('交接第3次')
   expect(db.prepare('SELECT count(*) AS n FROM gm_joins').get()?.n).toBe(3)
+})
+
+it.each(['native','text_compat'] as const)('counts the new GM input and tool results before each %s send',async transport=>{
+  for (const input of ['新'.repeat(4700),'查阅']) {
+    const {issue,ledger,calls,compact}=fixture(transport)
+    await issue('turn','旧'.repeat(14000))
+    const point=ledger.view('s')
+    const {meter}=ledger.inspectContext(point,point.checkpointId)!
+    expect(meter.limit).toBe(19000)
+    expect(meter.total).toBeLessThan(0.9*meter.limit)
+    expect(Object.values(meter.parts).reduce((sum,n)=>sum+n,0)).toBe(meter.total)
+    await issue('turn',input)
+    expect(compact).toHaveLength(1)
+    expect(calls).toHaveLength(input==='查阅'?3:2)
+    const sent=JSON.stringify(calls.at(-1)!.prompt)
+    expect(sent).toContain('交接第1次')
+    expect(sent).toContain(input)
+    expect(sent).not.toContain('旧'.repeat(100))
+    if (input==='查阅') expect(sent.split('结果'.repeat(2300))).toHaveLength(2)
+  }
+})
+
+it('archives below threshold after an extra GM turn, retries independently and scopes the original record',async()=>{
+  const {issue,ledger,db,calls,summaries,root}=fixture('native',true)
+  await issue('joined')
+  await issue('turn','季末新记录')
+  const s=ledger.view('s'), head=s.checkpointId
+  const inspect=()=>ledger.inspectContext(s,head)!
+  const count=()=>db.prepare('SELECT count(*) AS n FROM checkpoints').get()!.n
+  const n=count(), floors=ledger.history('s')
+  expect(loadLine(db,head).join).toBeUndefined()
+  expect(inspect().disabled).toBe('')
+  ledger.manageContext(s,head,'start')
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().failure).toBeTruthy()
+  expect(inspect().anchor).toBe(root)
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().archives).toHaveLength(1)
+  expect(inspect().disabled).toBe('暂无新增记录')
+  expect(inspect().failure).toBeUndefined()
+  expect(calls).toHaveLength(1)
+  expect(summaries()).toHaveLength(1)
+  expect(count()).toBe(n)
+  expect(ledger.history('s')).toEqual(floors)
+  expect(ledger.inspectArchive(s,head,head).memo).toContain('交接第2次')
+  const index=inspect().archives[0].count
+  expect(ledger.inspectArchive(s,head,head,index).record).toMatchObject({player:{text:'季末新记录'}})
+  await issue('newRun')
+  const next=ledger.view('s')
+  expect(ledger.inspectContext(next,next.checkpointId)?.archives).toEqual([])
+  expect(()=>ledger.inspectArchive(next,next.checkpointId,head)).toThrow()
+  expect(()=>ledger.manageContext(s,head,'start')).toThrow()
+})
+
+it.each(['native','text_compat'] as const)('keeps all records in one %s request on retry and honors the configured output',async transport=>{
+  const {issue,ledger,compact,db,root}=fixture(transport,'length')
+  await issue('turn','第一份材料')
+  await issue('turn','第二份材料')
+  const s=ledger.view('s'), head=s.checkpointId
+  const inspect=()=>ledger.inspectContext(s,head)!
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().failure).toContain('length')
+  expect(compact).toHaveLength(1)
+  expect(loadLine(db,head).anchor).toBe(root)
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().archives).toHaveLength(1)
+  expect(compact).toHaveLength(2)
+  expect(compact.map(request=>request.maxOutputTokens)).toEqual([5000,5000])
+  expect(compact[1].prompt).toEqual(compact[0].prompt)
+  expect(JSON.stringify(compact[1].prompt)).toContain('第一份材料')
+  expect(JSON.stringify(compact[1].prompt)).toContain('第二份材料')
+  expect(loadLine(db,head).refs).toHaveLength(2)
+  expect(ledger.view('s').checkpointId).toBe(head)
+})
+
+it('uses 250k for scheduling and only raises the output request on a length retry', async()=>{
+  const {issue,ledger,compact,calls}=fixture('native','length',undefined,{})
+  await issue('turn','旧'.repeat(121389))
+  await issue('joined')
+  const s=ledger.view('s'), head=s.checkpointId
+  const inspect=()=>ledger.inspectContext(s,head)!
+  expect(inspect().meter).toMatchObject({window:250000,limit:241808,output:8192,configured:false})
+  expect(compact).toHaveLength(0)
+  expect(calls[0].maxOutputTokens).toBeUndefined()
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().failure).toContain('length')
+  expect(compact[0].maxOutputTokens).toBeUndefined()
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().archives).toHaveLength(1)
+  expect(compact).toHaveLength(2)
+  expect(compact[1].maxOutputTokens).toBe(16384)
+  expect(compact[1].prompt).toEqual(compact[0].prompt)
+})
+
+it('keeps the old anchor when all records together exceed a declared window',async()=>{
+  const {issue,ledger,compact,root}=fixture('text_compat')
+  await issue('later','甲'.repeat(11000))
+  await issue('later','乙'.repeat(11000))
+  const s=ledger.view('s'), head=s.checkpointId
+  const inspect=()=>ledger.inspectContext(s,head)!
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>inspect().failure).toContain('上下文窗口')
+  expect(compact).toHaveLength(0)
+  expect(inspect().anchor).toBe(root)
+  expect(inspect().archives).toHaveLength(0)
+})
+
+it('keeps a declared output above a quarter window for single-record compaction',async()=>{
+  const {issue,ledger,compact}=fixture('native',false,undefined,{contextWindow:24000,maxOutputTokens:9000})
+  await issue('turn','一条材料')
+  const s=ledger.view('s'), head=s.checkpointId
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>ledger.inspectContext(s,head)!.archives).toHaveLength(1)
+  expect(compact[0].maxOutputTokens).toBe(9000)
+})
+
+it('discards a late manual response after stopping its job',async()=>{
+  let release!:()=>void
+  const hold=new Promise<void>(resolve=>{release=resolve})
+  const {issue,ledger,compact,summaries,root}=fixture('native',false,hold)
+  await issue('turn','原记录')
+  const s=ledger.view('s'), head=s.checkpointId
+  const inspect=()=>ledger.inspectContext(s,head)!
+  ledger.manageContext(s,head,'start')
+  await expect.poll(()=>compact.length).toBe(1)
+  const id=inspect().job!.id
+  expect(()=>ledger.manageContext(s,head,'stop','other')).toThrow()
+  ledger.manageContext(s,head,'stop',id)
+  await expect.poll(()=>inspect().job).toBeUndefined()
+  release()
+  await new Promise(resolve=>setImmediate(resolve))
+  expect(summaries()).toHaveLength(0)
+  expect(inspect()).toMatchObject({anchor:root,disabled:''})
 })
 
 it('protects the active task at hard water without publishing a settlement',async()=>{

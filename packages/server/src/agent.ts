@@ -1,5 +1,7 @@
+import {estimateTokens} from '@koma/protocol/state-vfs'
+import {gmBudget, toolTokens} from './gm-budget'
 import { randomUUID } from 'node:crypto'
-import { ToolChoiceViolationError, ToolLoopAgent, generateText, stepCountIs, tool, type ToolSet } from 'ai'
+import { ToolChoiceViolationError, ToolLoopAgent, generateText, stepCountIs, tool, type ToolSet, type ModelMessage as AIMessage } from 'ai'
 import {
   z, compileWriterPreset, restoreWriterText, type AssemblyEntry, type ModelMessage,
   writerCall,
@@ -72,6 +74,7 @@ export async function runAgent<S>(
   emit: Emit,
   memory?: WorkingMemory<S>,
   line?: Line,
+  emergency?:()=>Promise<Line>,
 ): Promise<Staged<S>> {
   const extension = app.agent!
   const catalog=app.readLoreCatalog?.() ?? []
@@ -234,19 +237,41 @@ export async function runAgent<S>(
     const history=line ? replay(line,toolTransport==='text_compat') : []
     const recall = memory?.recall(initial)
     const projected = extension.projectContext(initial,event,catalog,recall?.episodes,memory?.coveredScenePaths,!!line)
-    const delta=line && contextDelta(line,projected)
-    const prompt = JSON.stringify({
-      event, context:delta?.context ?? projected,
-      ...(line && {task:policy.task,allowed,required:policy.stopAfter,taskSchemas,
-        origin:app.describePlayer?.(initial,event)?.playerOrigin,records:memory?.since(line)}),
-      ...(memory && policy.tools.includes('inspect_state') && {memory:{
-        ...memory.index(initial,catalog),
-        episodes:recall?.episodes.map(({episodeId,reasons})=>({episodeId,reasons})),
-      }}),
-      ...(policy.tools.includes('activate_lore_entry') && {loreCandidates:loreLibrary(catalog).candidates}),
-    })
-    if (delta) gmTurn={prompt,calls:[],contextHashes:delta.contextHashes}
+    const assemble=(line?:Line)=>{
+      const delta=line && contextDelta(line,projected)
+      const prompt = JSON.stringify({
+        event, context:delta?.context ?? projected,
+        ...(line && {task:policy.task,allowed,required:policy.stopAfter,taskSchemas,
+          origin:app.describePlayer?.(initial,event)?.playerOrigin,records:memory?.since(line)}),
+        ...(memory && policy.tools.includes('inspect_state') && {memory:{
+          ...memory.index(initial,catalog),
+          episodes:recall?.episodes.map(({episodeId,reasons})=>({episodeId,reasons})),
+        }}),
+        ...(policy.tools.includes('activate_lore_entry') && {loreCandidates:loreLibrary(catalog).candidates}),
+      })
+      if (delta) gmTurn={prompt,calls:gmTurn?.calls ?? [],contextHashes:delta.contextHashes}
+      return prompt
+    }
+    const prompt=assemble(line)
     const instructions = line ? gmSystem(extension.skill) : [GM_CONSTITUTION, extension.skill, policy.task].filter(Boolean).join('\n\n')
+    // Replace the committed prefix once. Keep this task's tool pairs, corrections and remaining steps.
+    const {limit}=gmBudget(models.gmCapacity)
+    const overhead=line ? estimateTokens(instructions)+toolTokens(declared,toolTransport==='text_compat') : 0
+    let replacement:AIMessage[]|undefined
+    let attempted=false
+    async function prepareMessages(messages:AIMessage[]) {
+      if (!line || !emergency) return messages
+      if (!attempted && overhead+estimateTokens(JSON.stringify(messages))>=limit*0.9) {
+        attempted=true
+        const refreshed=await emergency()
+        if (refreshed.anchor!==line.anchor) {
+          const task=messages[history.length]
+          const suffix=typeof task?.content==='string' ? task.content.slice(prompt.length) : ''
+          replacement=[...replay(refreshed,toolTransport==='text_compat'),{role:'user',content:assemble(refreshed)+suffix}]
+        }
+      }
+      return replacement ? [...replacement,...messages.slice(history.length+1)] : messages
+    }
     const missingDelivery = () => Error(policy.stopAfter === 'run_writer'
       ? '导演未调用 Writer 交付本轮演出，可以重试本轮。'
       : '导演未使用 ' + policy.stopAfter + ' 提交本轮结果。')
@@ -294,10 +319,13 @@ export async function runAgent<S>(
         ...settings,
         tools,
         instructions,
-        prepareStep: ({ stepNumber }) =>
-          policy.stopAfter && stepNumber === policy.maxSteps - 1
-            ? { ...(!line && {activeTools:[policy.stopAfter]}), toolChoice: { type: 'tool', toolName: policy.stopAfter } }
-            : {},
+        prepareStep: async ({stepNumber,messages}) => ({
+          messages:await prepareMessages(messages),
+          ...(policy.stopAfter && stepNumber===policy.maxSteps-1 && {
+            ...(!line && {activeTools:[policy.stopAfter]}),
+            toolChoice:{type:'tool' as const,toolName:policy.stopAfter},
+          }),
+        }),
         stopWhen: [() => stopped || !!failure, stepCountIs(policy.maxSteps)],
       })
       const messages = [...history,{role:'user' as const, content:prompt}]
@@ -317,8 +345,8 @@ export async function runAgent<S>(
           ...(!line && {activeTools:['run_writer']}),
           toolChoice: line ? {type:'tool',toolName:'run_writer'} : 'required',
           system: instructions,
-          messages:[...messages,...reply.response.messages,
-            {role:'user',content:'上一条回复没有交付演出。现在按本轮任务调用 run_writer，完成交付。'}],
+          messages:await prepareMessages([...messages,...reply.response.messages,
+            {role:'user',content:'上一条回复没有交付演出。现在按本轮任务调用 run_writer，完成交付。'}]),
         }))
         rememberText(reply.steps)
       }
@@ -326,7 +354,7 @@ export async function runAgent<S>(
     }
     const reply = toolTransport === 'text_compat' && specs.size
       ? await runTextTools({
-          settings, instructions, prompt, history, declarations:declared, tools:specs, emit,
+          settings, instructions, prompt, history, prepareMessages, declarations:declared, tools:specs, emit,
           maxSteps: policy.maxSteps, stopAfter: policy.stopAfter,
           execute: (name, input, assistant) => invoke(name, input, randomUUID(), settings.abortSignal, assistant),
         })
