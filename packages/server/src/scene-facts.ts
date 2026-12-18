@@ -7,6 +7,8 @@ export function settlementKey<S>(app:KomaApp<S>, action:string, payload:Json) {
 }
 
 export function validatePolicies<S>(app:KomaApp<S>) {
+  if (app.sceneFactsVersion!==undefined && app.sceneFactsVersion!==1)
+    throw Error('作品声明了不支持的场景事实版本')
   const silent = new Set(app.stateOnlyActions)
   if (app.floorActions?.some(action=>silent.has(action)))
     throw Error('同一动作不能同时预分配楼层和仅提交状态')
@@ -20,9 +22,9 @@ export function validatePolicies<S>(app:KomaApp<S>) {
 
 export function commitFacts<S>(app:KomaApp<S>, before:S, outcome:Outcome<S>, action:string,
   payload:Json, floorId:string|null, sourceFloor?:string) {
-  // Pre-0.5.15 works have no scene contract. Their historical presentation is decoded on read.
-  if (!outcome.facts) return
-  const facts = sceneFacts.parse(outcome.facts)
+  // Only older works can omit the contract entirely. Check transitions even on the first entry.
+  if (outcome.facts===undefined && app.sceneFactsVersion===undefined) return
+  const facts = sceneFacts.parse(outcome.facts===undefined ? {} : outcome.facts)
   const previous = app.activeZone?.(before)
   const next = app.activeZone?.(outcome.state)
   const zone = facts.zone
@@ -49,7 +51,7 @@ export function commitFacts<S>(app:KomaApp<S>, before:S, outcome:Outcome<S>, act
     const source = half.side==='confirm' ? sourceFloor : floorId
     if (half.sourceFloorId && half.sourceFloorId!==source) throw Error('汇合来源楼层不符')
     if (source) half.sourceFloorId = source
-  } else if (join && (action===join.submit || action===join.confirm || action===join.localSubmit))
+  } else if (outcome.sceneJoined || (join && (action===join.submit || action===join.confirm || action===join.localSubmit)))
     throw Error('缺少汇合凭据')
   return facts
 }

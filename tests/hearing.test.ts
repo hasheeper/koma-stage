@@ -14,7 +14,7 @@ import type {ZoneState} from '../packages/protocol/src/index'
 const native=(toolName:string,input:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(input)}])
 const text=(text:string)=>response([{type:'text',text}])
 
-it.each([true,false])('binds a custom decision on the current lineage, player first: %s',async first=>{
+async function delayedHearing() {
   let release!:()=>void
   const gate=new Promise<void>(resolve=>{release=resolve})
   const models=mockModels(async args=>{
@@ -23,7 +23,11 @@ it.each([true,false])('binds a custom decision on the current lineage, player fi
     const {tool,input}=modelSamples.gm[task]
     return native(tool,input)
   },async()=>text('我在码头。'))
-  const {ledger,issue,view,inspector,dispose}=await hearingFixture({models})
+  return {...await hearingFixture({models}),release}
+}
+
+it.each([true,false])('binds a custom decision on the current lineage, player first: %s',async first=>{
+  const {ledger,issue,view,inspector,dispose,release}=await delayedHearing()
   try {
     ledger.mount('local','court')
     const entry=await issue('convene')
@@ -79,6 +83,59 @@ it.each([true,false])('binds a custom decision on the current lineage, player fi
     await issue('switch',{branchId:close.snapshot.branchId})
     expect(view().checkpointId).toBe(head)
     expect(ledger.recentEpisodes('local')).toHaveLength(1)
+  } finally {release();await dispose()}
+})
+
+it('rolls back a missing zone or settlement record even when the entire facts field is omitted',async()=>{
+  const {ledger,issue,view,dispose}=await hearingFixture()
+  try {
+    const start=ledger.mount('local','trial')
+    const apply=ledger.extension.apply
+    let omit='convene'
+    ledger.extension.apply=(...args)=>{
+      const outcome=apply(...args)
+      if (args[1]===omit) delete outcome.facts
+      return outcome
+    }
+    await expect(issue('convene')).rejects.toThrow()
+    expect(view().checkpointId).toBe(start.checkpointId)
+    omit='sign'
+    await issue('convene')
+    await issue('question')
+    const {receipt}=await issue('answer')
+    await expect.poll(()=>ledger.history('local')[0].action).toBe('file')
+    const pending=view().checkpointId
+    await expect(issue('sign',{docket:receipt.facts!.closes!})).rejects.toThrow()
+    expect(view().checkpointId).toBe(pending)
+    expect(ledger.history('local')[0].presentation.recap).toBeUndefined()
+    expect(ledger.recentEpisodes('local')).toHaveLength(0)
+  } finally {await dispose()}
+})
+
+it.each([false,true])('checks the GM join against the actual confirmation receipt, player first: %s',async first=>{
+  const {ledger,issue,view,dispose,release}=await delayedHearing()
+  try {
+    ledger.mount('local','trial')
+    const apply=ledger.extension.apply
+    ledger.extension.apply=(...args)=>{
+      const outcome=apply(...args)
+      if (outcome.facts?.settlement?.side==='submit') {
+        outcome.facts.settlement.pending=first
+        outcome.sceneJoined=!first
+      }
+      return outcome
+    }
+    await issue('convene')
+    await issue('question')
+    const {receipt}=await issue('answer')
+    const docket=receipt.facts!.closes!
+    if (first) await issue('sign',{docket})
+    const pending=view().checkpointId
+    release()
+    await expect.poll(()=>ledger.pendingError('local')).toBe(docket)
+    expect(view().checkpointId).toBe(pending)
+    expect(ledger.history('local').some(f=>f.action==='file')).toBe(false)
+    expect(ledger.recentEpisodes('local')).toHaveLength(0)
   } finally {release();await dispose()}
 })
 

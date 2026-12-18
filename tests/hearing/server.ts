@@ -43,6 +43,7 @@ export const extension = defineKomaApp<State>({
   projectView:s=>({turn:s.zone?.zoneTurn ?? null,docket:s.caseNo,admitted:s.admitted}),
   publicActivity:{actions:['question'],agent:'review',tools:{note:'record',run_writer:'speak'}},
   saveSlots:['witness'],
+  sceneFactsVersion:1,
   activeZone:s=>s.zone && zoneRef.parse(s.zone),
   floorActions:['convene','file'],stateOnlyActions:['sign','focus','note'],internalActions:['file','focus','note'],
   settlement:{submit:'file',confirm:'sign'},settlementKey:(_,payload)=>key.parse(payload).docket,

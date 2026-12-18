@@ -460,6 +460,18 @@ export class Ledger<S> {
         ELSE json_extract(f.presentation,'$.facts.settlement.decisionId') END=? ORDER BY l.depth LIMIT 1`).get(head,join.submit,key)
     return row && String(row.id)
   }
+  // A player-first confirmation has no floor. Look for its committed receipt on this run's path.
+  private hasConfirmation(sessionId:string, head:string, decisionId:string) {
+    const join=this.extension.settlement
+    if (!join) return false
+    return !!this.statement(`${runPath}
+      SELECT 1 FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
+      JOIN lineage l ON l.id=json_extract(e.receipt,'$.checkpointId')
+      WHERE e.sessionId=? AND e.status='done' AND json_extract(v.data,'$.action')=? AND
+        CASE WHEN json_type(e.receipt,'$.facts') IS NULL THEN json_extract(v.data,'$.payload.decisionId')
+          ELSE json_extract(e.receipt,'$.facts.settlement.decisionId') END=?
+      LIMIT 1`).get(head,sessionId,join.confirm,decisionId)
+  }
   history(sessionId: string) {
     const session = this.session(sessionId)
     const get = this.statement(
@@ -869,6 +881,11 @@ export class Ledger<S> {
         )
         if (!this.extension.stateOnlyActions?.includes(c.action)) floorId = staged?.floorId ?? reservedFloor ?? randomUUID()
         facts=commitFacts(this.extension,state,outcome,c.action,c.payload,floorId,sourceFloor)
+        const half=facts?.settlement
+        if (half?.side==='submit') {
+          const confirmed=this.hasConfirmation(c.sessionId,head,half.decisionId)
+          if (confirmed!==!!outcome.sceneJoined) throw Error('汇合状态与当前分支的确认回执不符')
+        }
         if (floorId) {
           this.statement('INSERT INTO floors(id,branchId,checkpointId,action,input,presentation,executionId) VALUES(?,?,?,?,?,?,?)')
             .run(floorId,c.branchId,checkpointId,c.action,canonical(c.payload),

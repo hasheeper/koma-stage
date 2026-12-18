@@ -16,7 +16,7 @@ pnpm build
 pnpm start --app ../project-lutie/dist-koma/lutie.koma-app --surface ../project-lutie --data .stage/agent-v05 --port 4312 --surface-port 4313
 ```
 
-打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.15）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
+打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.16）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
 
 新实例以 Mock 和空供应商池启动。抽屉「… → 模型与供应商」里可选择协议、填写 Base URL 与 Key、获取模型列表或手动添加 ID。按需点「测试连接」，分配 GM、Writer 与可选 Fast，选择 Live 后保存。底栏模型菜单支持原位换绑，下一次受理的执行使用新配置。Lutie 的低语选择 `whisper_writer` 档，默认使用 Writer。驻留温习显式选择 Fast，格式修复也优先使用 Fast，未绑定时使用 Writer。
 
@@ -28,7 +28,7 @@ pnpm start --app ../project-lutie/dist-koma/lutie.koma-app --surface ../project-
 
 - 浏览器通过 `@koma/protocol/surface` 的 `connectSurface({appId,decode})` 连接。作品负责视图类型、命令时限与演出。调用方中止等待后，已提交的回执继续更新视图，同一执行只交付一次。[客户端接入](tests/hearing/web/court.ts)
 - 作品按需从 `@koma/protocol/zone` 引入进场、进轮、离场、场记、书目、Lens、休止和分幕函数。作品声明 `sceneLens` 与 `prepareLens` 共同接收调焦，宿主校验候选并合并目标。确定性状态写入由作品 `apply` 负责。
-- `floorActions` 预分配叙事楼层，`stateOnlyActions` 提交无楼层的检查点，`kind: 'read'` 只读。作品用 `facts.zone`、`facts.closes`、`facts.settlement`、`facts.recap` 交付事实。自定义决定载荷由 `settlementKey` 与 `pending.payload` 配套。操作权限来自 `actionPolicies`，展示词典只控制可见项、文案与阅读方式。
+- `floorActions` 预分配叙事楼层，`stateOnlyActions` 提交无楼层的检查点，`kind: 'read'` 只读。使用子区或两步结算的作品声明 `sceneFactsVersion: 1`，用 `facts.zone`、`facts.closes`、`facts.settlement`、`facts.recap` 交付事实。自定义决定载荷由 `settlementKey` 与 `pending.payload` 配套。操作权限来自 `actionPolicies`，展示词典只控制可见项、文案与阅读方式。
 - GM 原生工具与文本工具都采用作品 `writerSchema`。直达 Writer 同时支持基础信封和已声明的扩展。场景指令放在 `brief`。普通预设名 `whisper` 使用 Writer，显式 `generationProfileRef: 'fast'` 选择 Fast。
 
 仅有 Stage 的干净目录在安装依赖和 Playwright Chromium 后可以执行以下命令。
@@ -64,6 +64,6 @@ pnpm verify:release
 
 - [文档总索引](docs/README.md)
 - [设计哲学与交互宪章（v1.0 定稿）](docs/design-philosophy.md)
-- [立项与核心架构总纲（v2.1 · 0.5.15 基线）](docs/architecture.md)
+- [立项与核心架构总纲（v2.1 · 0.5.16 基线）](docs/architecture.md)
 - [工作台与 Agent 界面规范（v0.9）](docs/workbench-ui-spec.md)
 - [Lutie 适配总案](../project-lutie/docs/hosted/lutie-adapter.md) · [双仓集成路线图](../project-lutie/docs/hosted/integration-roadmap.md)

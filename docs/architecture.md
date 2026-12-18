@@ -1,7 +1,7 @@
-# Koma Stage · 立项与核心架构总纲（v2.1 · 0.5.15 基线定案）
+# Koma Stage · 立项与核心架构总纲（v2.1 · 0.5.16 基线定案）
 
 > **最高宪章**：本文所有设计原则、交互红线与演进方向一律服从 [Koma Stage 叙事微内核设计哲学与交互宪章（v1.0 定稿）](design-philosophy.md)。  
-> **当前实码基线**（2026-12-18）：`@koma/protocol` **0.5.15**、十四表 SQLite WAL 账本、三车道主代理循环、单激活连贯子区、原生 `sequence[]` 预设编译器、多世界书加载与外挂、全局模型中心与事后分幕结算均已落盘；大厅与会话目录见 §6.2，标杆作品接入与剩余进度见 [Lutie 适配方案](../../project-lutie/docs/hosted/lutie-adapter.md) 与 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。
+> **当前实码基线**（2026-12-18）：`@koma/protocol` **0.5.16**、十四表 SQLite WAL 账本、三车道主代理循环、单激活连贯子区、原生 `sequence[]` 预设编译器、多世界书加载与外挂、全局模型中心与事后分幕结算均已落盘；大厅与会话目录见 §6.2，标杆作品接入与剩余进度见 [Lutie 适配方案](../../project-lutie/docs/hosted/lutie-adapter.md) 与 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。
 > **定位**：本地优先、白盒可追溯的 **AI 互动叙事与全栈游戏微内核工作台**，与 `Koma Image`、`Koma Rig/Live` 并列为 Koma 创作套件第三极。
 
 > [!IMPORTANT]
@@ -191,7 +191,7 @@ flowchart LR
 | `gm_turns`、`gm_joins` 与 `gm_anchors` | 已执行的 GM 对话、汇合记录与压缩锚点 | 以检查点限定可见范围，支持回放和分叉。 |
 | `save_slots` | 版本化手动槽 | 大厅与游戏内存档共用，读取历史检查点时创建分支。 |
 
-`InspectorStyle` 决定措辞与可见性。Server 按作品的 `floorActions`、`stateOnlyActions`、`settlement` 与 `actionPolicies` 执行。入场把预分配的楼层 ID 绑定为子区 ID，进轮和离场逐次验证前后状态。楼层和回执冻结 `facts`。结算半边记录决定 ID、提交方、是否待汇合及提交来源楼层。旧楼层由历史读取器适配。自动事件用 `eventOrigin`，玩家手势和文字用 `playerOrigin`。正文用 `ReadingBlock.role` 区分角色与旁白。[事实校验](../packages/server/src/scene-facts.ts) · [独立作品](../tests/hearing/server.ts)
+`InspectorStyle` 决定措辞与可见性。Server 按作品的 `floorActions`、`stateOnlyActions`、`settlement` 与 `actionPolicies` 执行。入场把预分配的楼层 ID 绑定为子区 ID，进轮和离场逐次验证前后状态。楼层和回执冻结 `facts`。声明 `sceneFactsVersion: 1` 后，子区转移和汇合动作缺少凭据时整笔回滚。结算半边记录决定 ID、提交方、是否待汇合及提交来源楼层。确认时核对当前周目的提交楼层，提交时核对同一谱系的确认回执。旧楼层由历史读取器适配。自动事件用 `eventOrigin`，玩家手势和文字用 `playerOrigin`。正文用 `ReadingBlock.role` 区分角色与旁白。[事实校验](../packages/server/src/scene-facts.ts) · [独立作品](../tests/hearing/server.ts)
 
 ### 4.3 六条内核硬规则
 

@@ -320,6 +320,8 @@ export interface KomaApp<S> {
   projectSaveSummary?(state: S): SaveSummary
   saveSlots?: readonly string[]
   activeZone?(state: S): ZoneRef | null
+  /** Require structured facts on zone transitions and settlement commands, even on the first turn. */
+  sceneFactsVersion?: 1
   /** Successful actions in this list always materialize a floor in the calling transaction. */
   floorActions?: readonly string[]
   /** Commit a checkpoint without a narrative floor. All other commits create a floor. */
