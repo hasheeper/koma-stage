@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { z, publicReply, defineKomaApp, type Snapshot, type Command } from '@koma/protocol'
+import { z, publicReply, writerCall, defineKomaApp, type Snapshot, type Command } from '@koma/protocol'
 import { database, canonical, hash } from './database'
 import { Ledger } from './ledger'
 import { mockModels,response } from './model-fixture.test-support'
@@ -357,14 +357,18 @@ it('a committed Writer payload and an explicit public GM final coexist once; fai
   const db = database(':memory:')
   clean.push(() => db.close())
   const value = {z:0, extra:[{hidden:false, nil:null, actor:'水'}], a:['a','b']}
-  const writer = {presetId:'opaque',mode:'opaque',decision:'play',brief:null}
+  const writer = {presetId:'opaque',mode:'opaque',decision:'play',brief:null,speakerId:'judge'}
   const l = new Ledger(db, defineKomaApp({
     ...app, agent:{
       skill:'fixture',tools:{},dispatch:()=>({lane:'agent',task:'produce',tools:['run_writer'],maxSteps:2,publishFinal:true}),
-      projectContext:()=>null,projectWriter:(_s,event)=>({
-        publication:{scope:'scene',format:'json'},format:'fixture',preset:{schemaVersion:1,presetId:'opaque',codecRef:'fixture',sequence:[]},input:'write',slots:{},history:[],
-        decode:()=>({value,mutation:{action:event.action,payload:event.payload,prepared:value}}),
-      }),
+      writerSchema:writerCall.extend({speakerId:z.string()}),
+      projectContext:()=>null,projectWriter:(_s,event,call)=>{
+        expect(call).toEqual(writer)
+        return {
+          publication:{scope:'scene',format:'json'},format:'fixture',preset:{schemaVersion:1,presetId:'opaque',codecRef:'fixture',sequence:[]},input:'write',slots:{},history:[],
+          decode:()=>({value,mutation:{action:event.action,payload:event.payload,prepared:value}}),
+        }
+      },
     },
   }), '1', mockModels(async args=>response(args.prompt.some(m=>m.role==='tool')
     ? [{type:'text',text:'公开答复'}]

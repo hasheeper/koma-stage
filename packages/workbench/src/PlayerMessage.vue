@@ -6,6 +6,7 @@ import { originLabel } from './public-output'
 const props = defineProps<{text:string; origin?:PlayerOrigin}>()
 const kind = computed(()=>props.origin?.method)
 const marker = computed(()=>{
+  if (kind.value==='gesture') return {icon:'i-select-cursor',text:originLabel(props.origin)}
   if (kind.value==='action') return {icon:'i-enter',text:props.origin?.channel?.label || '场景行动'}
   if (kind.value==='option') return {icon:'i-select-cursor',text:[props.origin?.channel?.label,'选项'].filter(Boolean).join(' · ')}
   if (kind.value==='free_text') return {icon:'i-chat',text:props.origin?.channel?.label || '输入'}

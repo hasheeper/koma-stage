@@ -202,6 +202,7 @@ watch(
                   </template>
                   <StageRecapCard v-if="!zoneCard(t) && t.floor?.presentation.recap" :label="t.label"
                     :recap="t.floor.presentation.recapView ?? t.floor.presentation.recap" :source="t.floor.presentation.recapSource"
+                    :applied="t.floor.presentation.appliedChanges"
                     :rule-error="t.floor.presentation.recapRuleError"/>
                   <div v-else-if="t.summary" class="delivery">
                     <strong>{{ t.label }}</strong>

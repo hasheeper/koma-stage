@@ -39,7 +39,7 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
     },async args=>{
       const prompt=JSON.stringify(args.prompt)
       const mode=prompt.includes('本轮指定 close')?'close':prompt.includes('本轮指定 continue')?'continue':'opening'
-      if (wild && mode==='continue') throw Error('offline')
+      if (wild && mode!=='opening') throw Error('offline')
       return response([{type:'text',text:samples.writer[mode]}])
     })
     const ledger=new Ledger(db,extension,info.release,models)
@@ -109,12 +109,18 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
           await input.fill('再看一眼')
           await input.press('Enter')
           const local=f.getByRole('button',{name:'使用舞台底本收尾'})
-          await local.waitFor()
+          const cancel=f.locator('#actionConfirm [data-answer="cancel"]')
+          await cancel.waitFor()
+          assert.equal(await local.count(),0)
+          await cancel.click()
           assert.equal(await input.inputValue(),'再看一眼')
+          await f.getByRole('button',{name:'主动合上手记'}).click()
+          await local.waitFor()
           await local.click()
           await f.locator('#whisper').filter({hasText:'归档表'}).waitFor()
           const turn=read().turn
-          const closing=turn.script.beats.at(-1).choices[turn.choice].then
+          assert.equal(turn.choice,turn.script.beats.at(-1).choices.length)
+          const closing=turn.script.exitChoice.then
           for(const beat of closing) {
             await f.locator('#whisper').filter({hasText:beat.text}).waitFor()
             await next()
@@ -138,7 +144,7 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
       const {ending,slice}=read()
       assert.equal(slice,42)
       assert.equal(ending.stage.visualTheme,theme)
-      if(wild) assert.equal(ending.decisions.at(-1).label,'再看一眼')
+      if(wild) assert.equal(ending.decisions.at(-1).label,'合上手记')
       assert.equal(ledger.history('local').filter(row=>row.action==='reserveEnding').length,1)
       assert.equal(view().activeZone,null)
       await shot('record')

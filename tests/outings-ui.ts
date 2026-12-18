@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Browser } from 'playwright'
 import { loadApp } from '../packages/server/src/app-package'
@@ -11,17 +12,17 @@ import { Ledger } from '../packages/server/src/ledger'
 import { currentTask, mockModels, response } from '../packages/server/src/model-fixture.test-support'
 import { serveStage } from '../packages/server/src/site'
 
-// The same initial checkpoint and first draw on each route, with the default climate.
+// Carry trips settle their pressure on return. Solo errands charge on departure.
 const routes = [
-  ['street','carry',68,44,'picture-leaf','living'],
-  ['shoal','carry',63,48,'ether-sand','support'],
-  ['institute','carry',66,46,'twin-sample','support'],
-  ['shoal','solo',100,14,'sand-glass','office'],
-  ['institute','solo',100,14,'mimic-sample','support'],
-  ['street','solo',100,14,'caramel-cup','dining'],
+  ['street','carry',100,48,'picture-leaf','living'],
+  ['shoal','carry',100,48,'ether-sand','support'],
+  ['institute','carry',100,49,'twin-sample','support'],
+  ['shoal','solo',100,41,'sand-glass','office'],
+  ['institute','solo',100,41,'mimic-sample','support'],
+  ['street','solo',100,41,'caramel-cup','dining'],
 ] as const
 type State = {game:{run:{
-  slice:number, phase:string, inspiration:number, vitals:{hyd:number,press:number},
+  slice:number, phase:string, firstSolo:string, inspiration:number, vitals:{hyd:number,press:number},
   turn?:{presentedItemId?:string,script:{id:string,beats:{text:string}[],close:{text:string}[]}},
   items:{id:string,templateId:string,name:string,room:string}[],
   snapshots:{quote:string,location:{kind:string,dest?:string}}[],
@@ -29,6 +30,11 @@ type State = {game:{run:{
 }}}
 
 export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<number>) {
+  const report:unknown[]=[]
+  for (const mode of ['carry','solo'] as const) await verifyRoutes(browser,out,free,mode,report)
+  await writeFile(join(out,'outings.json'),JSON.stringify(report,null,2))
+}
+async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,travel:'carry'|'solo',report:unknown[]) {
   const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
   const {extension,info,inspector}=await loadApp(root)
@@ -61,7 +67,14 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
   const ledger=new Ledger(db,extension,info.release,models)
   const view=()=>ledger.view('local')
   const read=()=> (ledger.readCheckpoint(view().checkpointId) as State).game.run
-  ledger.mount('local','seed',{...extension.initial() as State,prologueSeen:true})
+  const seed=extension.initial() as State
+  if (travel==='carry') {
+    const {withCarrier}=await import(pathToFileURL(join(surfaceRoot,'tests/carrier-fixture.mjs')).href)
+    seed.game=withCarrier()
+    assert.equal(seed.game.run.firstSolo,'completed')
+    assert.equal(seed.game.run.slice,10)
+  }
+  ledger.mount('local','seed',{...seed,prologueSeen:true})
   const port=await free()
   const site=await serveStage(ledger,info,{root,surfaceRoot,port,surfacePort:await free(),inspector:true,vocabulary:inspector})
   const page=await browser.newPage({viewport:{width:1600,height:900},reducedMotion:'reduce'})
@@ -121,17 +134,17 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
     }))
     await f.locator('#stage[data-mode="observe"][data-place="window"]').waitFor()
   }
-  const report=[]
   try {
     await title()
     const restart=save('slot-1')
-    for (const [index,[dest,mode,hyd,press,templateId,room]] of routes.entries()) {
+    for (const [index,[dest,mode,hyd,press,templateId,room]] of routes.filter(row=>row[1]===travel).entries()) {
       if(index) await restart()
       const start=view().checkpointId, before=calls
       console.log('outing',dest,mode)
       const camera=mode==='solo'?'#stage[data-place="window"]':'#stage[data-room="'+dest+'"][data-art]'
       await f.locator('#mapEntry').click()
       await f.locator('[data-map-action="open-outing"]').click()
+      if (mode==='solo') assert.equal(await f.locator('[data-outing-mode="carry"]').isHidden(),true)
       await f.locator('[data-outing-mode="'+mode+'"]').click()
       await f.locator('[data-outing-dest="'+dest+'"]').click()
       const panel=f.locator('#consoleMapRightSlot')
@@ -154,6 +167,7 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
         assert.equal(run.vitals.hyd, hyd)
         assert.equal(run.vitals.press, press)
         assert.equal(run.turn, null)
+        assert.equal(run.firstSolo,'pending')
         assert.equal(run.items.length, 1)
         assert.deepEqual([item.templateId, item.room], [templateId, room])
         assert.match(await f.locator('[data-map-action="enter-room"]').innerText(), new RegExp('携「' + item.name + '」'))
@@ -164,7 +178,7 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
       }
       await f.locator(camera).waitFor()
       assert.equal(read().vitals.hyd,hyd)
-      assert.equal(read().vitals.press,press)
+      assert.equal(read().vitals.press,seed.game.run.vitals.press)
       const script=read().turn!.script
       assert.equal(script.id,'outing-'+dest+'-'+mode)
       const restorePaid=index===1 ? save('slot-2') : undefined
@@ -193,18 +207,20 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
         await title()
         await f.locator(camera).waitFor()
       }
-      assert.equal(read().items.length,0)
+      assert.deepEqual(read().items,seed.game.run.items)
       assert.equal(ledger.history('local').length,0)
       await advance()
       await line(script.close[0].text)
       await send('completeOuting',advance)
       await f.locator('#ledgerEnter').waitFor()
-      const run=read(), item=run.items[0]
-      assert.equal(run.items.length,1)
+      const run=read(), item=run.items.at(-1)!
+      assert.equal(run.vitals.press,press)
+      assert.equal(run.vitals.hyd,hyd)
+      assert.equal(run.items.length,seed.game.run.items.length+1)
       assert.deepEqual([item.templateId,item.room],[templateId,room])
-      assert.equal(run.history[0].itemId,item.id)
-      assert.equal(run.snapshots.length,1)
-      assert.deepEqual(run.snapshots[0].location,{kind:'outing',dest})
+      assert.equal(run.history.at(-1)?.itemId,item.id)
+      assert.equal(run.snapshots.length,seed.game.run.snapshots.length+1)
+      assert.deepEqual(run.snapshots.at(-1)?.location,{kind:'outing',dest})
       assert.deepEqual(ledger.history('local').map(f=>f.action),['completeOuting'])
       assert.equal(view().activeZone,null)
       assert.equal(calls,before)
@@ -216,10 +232,10 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
         await shot('return')
         await page.getByRole('button',{name:'收起工作台'}).click()
       }
-      report.push({dest,mode,hyd,press,templateId,room,modelCalls:calls-before,quote:run.snapshots[0].quote})
+      report.push({dest,mode,hyd,press,templateId,room,modelCalls:calls-before,quote:run.snapshots.at(-1)?.quote})
       await season()
       assert.equal(seasonItem,item.name)
-      assert.equal(read().items.length,1)
+      assert.deepEqual(read().items,run.items)
       await f.locator('#archiveEntry').click()
       await f.locator('[data-arch-tab="snapshots"]').click()
       await f.locator('[data-snap-idx="0"]').click()
@@ -230,6 +246,10 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
       await f.locator('#memoryReplayExit').click()
       await f.locator('#stage[data-mode="archive"]').waitFor()
       await page.keyboard.press('Escape')
+    }
+    if (travel==='carry') {
+      assert.deepEqual(errors,[])
+      return
     }
     itemId=read().items[0].id
     const dining=async(alreadySelected = false)=>{
@@ -246,7 +266,8 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
     }
     await dining(true)
     assert.match(writer,/浅杯里琥珀色的一层/)
-    assert.doesNotMatch(writer,/焦糖布丁/)
+    assert.match(writer,/亲手带进房递到露缇面前的是「法叶街的焦糖布丁」[\s\S]*露缇此刻尚未认识/)
+    assert.doesNotMatch(writer,/caramel-cup/)
     const restoreDining=save('slot-3')
     for(const confirmFirst of [false,true]) {
       if(confirmFirst) {
@@ -277,7 +298,6 @@ export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<
     await dining()
     assert.match(writer,/法叶街的焦糖布丁/)
     assert.deepEqual(errors,[])
-    await writeFile(join(out,'outings.json'),JSON.stringify(report,null,2))
   } catch(error) {
     console.error('outings',errors,read().phase,read().turn?.script?.id)
     await shot('failure').catch(()=>{})

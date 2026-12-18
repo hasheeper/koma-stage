@@ -92,7 +92,7 @@ export function errorDetail(error: unknown) {
 }
 export type Model = Parameters<typeof wrapLanguageModel>[0]['model']
 type Capacity = Pick<Binding,'contextWindow'|'maxOutputTokens'|'toolTransport'>
-export type ModelAccess = ReturnType<typeof createRunner> & {gmCapacity?:Capacity}
+export type ModelAccess = ReturnType<typeof createRunner> & {gmCapacity?:Capacity; mock?:boolean}
 type Role = 'gm' | 'writer' | 'repair'
 export function reasoningOptions(b:Binding):Parameters<Model['doGenerate']>[0]['providerOptions'] {
   const effort=b.reasoningEffort ?? (b.thinkingOff ? 'none' : 'default')

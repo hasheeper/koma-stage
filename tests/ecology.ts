@@ -27,7 +27,6 @@ await mkdir(out,{recursive:true})
 const db=database(join(tmp,'test.sqlite'))
 const ledger=new Ledger(db,{
   ...extension,
-  stream:{...extension.stream,actions:[...(extension.stream?.actions ?? []),'fixtureScene']},
   floorActions:[...(extension.floorActions ?? []),'fixtureScene'],
   internalActions:[...(extension.internalActions ?? []),'fixtureScene'],
   apply(state,action,payload,floor) {

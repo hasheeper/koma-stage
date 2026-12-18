@@ -133,7 +133,7 @@ export const publicReply = z.union([
 export type PublicReply = z.infer<typeof publicReply>
 export type ReplyFormat = 'json' | 'text' | 'markdown'
 export const playerOrigin = z.strictObject({
-  method: z.enum(['free_text', 'option', 'action']).optional(),
+  method: z.enum(['free_text', 'option', 'action', 'gesture']).optional(),
   channel: z.strictObject({ id, label: id }).optional(),
 }).refine(origin => !!(origin.method || origin.channel))
 export type PlayerOrigin = z.infer<typeof playerOrigin>
@@ -219,6 +219,8 @@ export const manifest = z.object({
   viewSchemaVersion: z.literal(1),
   entries: z.object({
     surface: id,
+    /** Package-relative directories exposed by the surface server. */
+    publicDirs: z.array(z.string().regex(/^[^./\\][^/\\]*(?:\/[^./\\][^/\\]*)*$/)).optional(),
     lorebooks:id.optional(),
     shared: z.record(id, z.string().regex(/^[0-9a-f]{64}$/)).optional(),
     server: z.object({ path: id, sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
@@ -235,7 +237,7 @@ export type Outcome<S> = {
   sceneJoined?: boolean
   kind?: 'read' | 'commit' | 'reset'
   runStart?: boolean
-  display?: { label: string; text?: string; response?: string; zone?: ZoneRef }
+  display?: { label: string; text?: string; response?: string; zone?: ZoneRef; eventOrigin?: string }
 }
 
 export const writerCall = z.strictObject({
@@ -246,7 +248,9 @@ export type TaskEvent = Pick<Command, 'action' | 'payload' | 'clientRequestId'>
 export type DispatchPolicy =
   | { lane: 'reducer' }
   | { lane: 'direct_writer'; writer: WriterCall }
-  | { lane: 'agent'; task: string; tools: readonly string[]; stopAfter?: string; maxSteps: number; publishFinal?: true | ReplyFormat }
+  | { lane: 'agent'; task: string; tools: readonly string[]; stopAfter?: string; maxSteps: number; publishFinal?: true | ReplyFormat
+      /** Optional offline GM sample for a distinct task sharing the same action. */
+      sampleId?: string }
 export type Mutation = { action: string; payload: Json; prepared?: Json }
 export type ToolOutput = { value: Json; mutation?: Mutation }
 export interface GameTool<S> {
@@ -274,7 +278,7 @@ export interface AgentExtension<S> {
   projectContext(state: S, event: TaskEvent, catalog?: LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>, incremental?: boolean): Json
   projectWriter(state: S, event: TaskEvent, call: WriterCall, catalog?:LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>): WriterPreset
   displayReading?(presetId: string, value: Json): ReadingBlock[]
-  writerSchema?: typeof writerCall | z.ZodObject
+  writerSchema?: z.ZodObject & z.ZodType<WriterCall>
   tools: Record<string, GameTool<S>>
   pending?(state: S): {action: string; decisionId: string} | undefined
   decision?(state: S): string | undefined
@@ -302,6 +306,11 @@ export interface KomaApp<S> {
   activeZone?(state: S): ZoneRef | null
   /** Successful actions in this list always materialize a floor in the calling transaction. */
   floorActions?: readonly string[]
+  /** Commit a checkpoint without a narrative floor. All other commits create a floor. */
+  stateOnlyActions?: readonly string[]
+  /** Pair the two receipts by decisionId on the current lineage. */
+  settlement?: {submit: string; confirm: string; localSubmit?: string; legacyQuotePrefix?: string}
+  actionPolicies?: Record<string, {reroll?: boolean; entryAction?: string; recapTool?: string}>
   /** Only server-side callers may submit these actions. */
   internalActions?: readonly string[]
   /** These actions require an active model runner, including any entry that spends resources. */

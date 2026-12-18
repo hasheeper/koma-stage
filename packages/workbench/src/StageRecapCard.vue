@@ -3,9 +3,9 @@ import { computed, ref, useId } from 'vue'
 import type { Recap } from '@koma/protocol'
 import AppIcon from './AppIcon.vue'
 import StageRecapBody from './StageRecapBody.vue'
-import type { RecapSource } from './stream'
+import type { AppliedChanges, RecapSource } from './stream'
 
-defineProps<{label:string; recap:Recap; source?:RecapSource; ruleError?:string}>()
+defineProps<{label:string; recap:Recap; source?:RecapSource; applied?:AppliedChanges; ruleError?:string}>()
 const raw = ref(false)
 const bodyId = useId()
 const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原始交付结构')
@@ -22,7 +22,7 @@ const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原
       </button>
     </header>
     <h3 v-if="!raw && recap.title!==label">{{ recap.title }}</h3>
-    <StageRecapBody :id="bodyId" :recap="recap" :source="source" :raw="raw" :rule-error="ruleError" show-overview/>
+    <StageRecapBody :id="bodyId" :recap="recap" :source="source" :applied="applied" :raw="raw" :rule-error="ruleError" show-overview/>
   </article>
 </template>
 

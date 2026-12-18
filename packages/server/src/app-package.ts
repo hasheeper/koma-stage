@@ -39,8 +39,8 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
   const loreRoot=options.loreRoot ?? (info.entries.lorebooks && await inside(root,info.entries.lorebooks))
   const auxiliaryRoot=options.dataDir && resolve(options.dataDir,'lorebooks',info.appId)
   const vocabulary=inspectorStyle.parse(inspector ?? {})
-  const loaded:KomaApp<unknown> & Pick<typeof vocabulary,'stream'|'actions'>={
-    ...extension, stream:vocabulary.stream, actions:vocabulary.actions,
+  const loaded:KomaApp<unknown>={
+    ...extension,
     readLoreCatalog:()=>readLoreBooks(loreRoot,auxiliaryRoot),
   }
   return { info, samples:sampleOutputs.parse(modelSamples ?? {}), inspector:vocabulary, extension:loaded }

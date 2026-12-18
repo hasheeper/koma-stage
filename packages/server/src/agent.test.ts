@@ -345,13 +345,14 @@ it('自由回应由 GM 自选查星并委派纯 Writer，整轮多幕与同一�
       z.object({
         value: z.object({
           beats: z.array(
-            z.object({ text: z.string(), expression: z.string(), glassTouch: z.boolean().optional() }),
+            z.object({ text: z.string(), expression: z.string().optional(), glassTouch: z.boolean().optional() }),
           ),
         }),
       }),
     )
     .parse(floor.presentation.turns)
   expect(turns[0].value.beats.map((b) => b.text)).toEqual(['我把手放在杯边。', '它在抖。'])
+  expect(turns[0].value.beats[0].expression).toBeUndefined()
   expect(turns[0].value.beats[1]).toMatchObject({ expression: 'curious', glassTouch: false })
   const checkpoint = z
     .object({
@@ -400,18 +401,17 @@ it('自由回应由 GM 自选查星并委派纯 Writer，整轮多幕与同一�
   expect((await (await f.submit()).json()).receipt).toEqual({ ...receipt, replayed: true })
   expect(f.calls()).toEqual([2, 1])
 })
-it('自由输入明确离场时，GM 空回后只补发一次必选工具，原位交付收束稿', async () => {
-  const close = '<beat speaker="lutie">下次见。</beat><snapshot>下次见。</snapshot><journal>她放下杯子。</journal>'
-  const f = await fixture(async () => close, {
+it('自由输入提及离场时，GM 空回后补发一次必选工具，交付续演和合书建议', async () => {
+  const f = await fixture(async () => raw, {
     text: '结束这一幕',
     gm(args, calls) {
-      expect(JSON.stringify(args.prompt)).toContain('明确要求结束本场')
+      expect(JSON.stringify(args.prompt)).toContain('由玩家确认')
       if (calls === 1) return response([])
       expect(calls).toBe(2)
       expect(args.toolChoice).toEqual({type:'tool',toolName:'run_writer'})
       expect(args.tools?.map(t=>t.name)).toContain('run_writer')
       return response([{type:'tool-call',toolCallId:'close',toolName:'run_writer',input:JSON.stringify({
-        mode:'close',decision:'close',presetId:'close',brief:null,
+        mode:'continue',decision:'continue',presetId:'continue',brief:{gmSuggestClose:true},
       })}])
     },
   })
@@ -420,7 +420,7 @@ it('自由输入明确离场时，GM 空回后只补发一次必选工具，原�
   expect(f.calls()).toEqual([2,1])
   const [floor] = f.ledger.history('test')
   expect(floor.presentation.display).toMatchObject({text:'结束这一幕',playerOrigin:{method:'free_text'}})
-  expect(floor.presentation.turns?.[0]).toMatchObject({mode:'close'})
+  expect(floor.presentation.turns?.[0]).toMatchObject({mode:'continue'})
 })
 
 it('强制提醒后仍漏调时，记录明确原因与当次末次模型回包位置', async () => {

@@ -59,7 +59,7 @@ const provider=createServer(async (req,res)=>{
   const currentInput=request.messages.findLast(message=>message.role==='user')?.content
   assert.ok(currentInput)
   let content='', toolCalls:unknown[]|undefined
-  if(request.model==='fast') {
+  if(request.model==='fast' || currentInput.includes('本轮指定 whisper')) {
     whisperAttempts++
     if(whisperAttempts===1) return rejectProvider(res,429,rateLimit)
     content=whisperAttempts===2?'这一句缺了标签':'<lutie>手心有一点暖。</lutie><cue/>'
@@ -94,7 +94,7 @@ const provider=createServer(async (req,res)=>{
   }
   else content='<beat speaker="inner">我把杯子向她挪近一点。杯沿接住了窗下的一线暖光。</beat>'+
     '<beat speaker="lutie" expr="curious">刚才还在晃呢。……现在停下来了。</beat>'+writerChoices+
-    (currentInput.startsWith('把水放近') ? '<suggest_close>true</suggest_close>' : '')
+    (currentInput.startsWith('Yuma 此刻的言行意图：把水放近') ? '<suggest_close>true</suggest_close>' : '')
   res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id:'chat-mock',created:1,model:request.model,object:'chat.completion',choices:[{index:0,message:{role:'assistant',content,tool_calls:toolCalls},finish_reason:toolCalls?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:5,total_tokens:10}}))
 })
 async function port(s:ReturnType<typeof createServer>) {
@@ -171,12 +171,12 @@ async function runTurn(action:string,trigger:()=>Promise<void>) {
   const calls=evidence.filter(e=>e.kind==='model_start').map(e=>z.object({role:z.string(),presetId:z.string()}).parse(e.data))
   const presets=calls.map(e=>e.presetId)
   const expected=action==='whisper'?'whisper':action==='openScene'?'opening':picked?'close':'continue'
-  assert.ok(calls.some(e=>e.role==='writer' && e.presetId===expected))
+  assert.ok(calls.some(e=>e.role==='writer' && e.presetId===(action==='whisper'?'whisper_writer':expected)))
   const pick=(row.input as {pick?: number | {kind:string}}).pick
   const viaGM=action==='openScene'||(action==='respondScene'&&typeof pick==='object'&&pick.kind==='custom')
   assert.equal(calls.some(e=>e.role==='gm'),viaGM)
   if(!live) {
-    const model=action==='whisper'?'fast':settings!.read().slots.writer!.modelId
+    const model=settings!.read().slots.writer!.modelId
     const body=captures.findLast(c=>c.model===model && c.messages.some(m=>m.content.includes('本轮指定 '+expected)))
     assert.ok(body)
     assert.equal(body.messages[0].role,'system')
@@ -210,7 +210,7 @@ async function readPages(beats:string[],close=false) {
 const retryButton=f.getByRole('button',{name:'重新尝试',exact:true})
 async function retryLimitedTurn(action:string,trigger:()=>Promise<void>,beforeRetry?:()=>Promise<void>) {
   const head=current().checkpointId
-  const model=action==='whisper'?'fast':settings!.read().slots.writer!.modelId
+  const model=settings!.read().slots.writer!.modelId
   const before=captures.filter(c=>c.model===model).length
   const failed=await sendAndWait(action,trigger,500)
   await retryButton.waitFor()
@@ -352,7 +352,7 @@ try {
       assert.equal(await turn.locator('.ask-tool-group,.cues').count(),0)
       await turn.hover()
       await turn.getByRole('button',{name:'查看模型原文',exact:true}).click()
-      assert.equal(await page.getByLabel('采用稿原文').textContent(),row.presentation.pages[0].fullRaw ?? row.presentation.pages[0].rawText)
+      assert.equal(await page.getByLabel('模型返回原文').textContent(),row.presentation.pages[0].rawText)
       await page.keyboard.press('Escape')
     }
     assert.equal(await page.locator('.public-reply[data-scope="agent"]').count(),0)

@@ -64,7 +64,8 @@ try {
   const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondScene')
   const source:WriterPage=floor.presentation.pages[0]
   const lore=source.entries!.filter(e=>e.marker==='world_lore_before'||e.marker==='world_lore_after').flatMap(e=>e.items ?? [])
-  assert.deepEqual(await main.locator('.counts dd').allTextContents(),['15',String(lore.length),'1'])
+  const layers=source.entries!.filter(e=>e.kind==='text' || e.kind==='tail' || e.marker==='output_protocol')
+  assert.deepEqual(await main.locator('.counts dd').allTextContents(),[String(layers.length),String(lore.length),'1'])
   assert.equal(await main.locator('.compact-group .turn-answer .writer-page .line').innerText(),'亮着呢。')
   assert.equal(await main.locator('.compact-group .turn-answer').evaluate(el=>getComputedStyle(el).borderTopWidth),'1px')
   assert.equal(await main.getByText('前往餐厨',{exact:true}).count(),1)
@@ -165,7 +166,7 @@ try {
   assert.equal(await hidden(),'1')
   await rawButton.click()
   const detail=page.getByRole('region',{name:'本轮详情'})
-  const raw=detail.getByLabel('采用稿原文')
+  const raw=detail.getByLabel('模型返回原文')
   assert.equal(await raw.textContent(),adopted)
   assert.ok((await raw.boundingBox())!.height<=256)
   await shot('raw')
@@ -183,9 +184,14 @@ try {
   const firstTurn=zone.locator('.ask-turn').first()
   await firstTurn.hover()
   await firstTurn.getByRole('button',{name:'查看模型原文'}).click()
-  const complete=(await raw.textContent())!
-  assert.ok(complete.startsWith(prefill) && complete.includes('</planning>') && complete.endsWith('</choices>'))
+  const returned=(await raw.textContent())!
+  assert.ok(!returned.startsWith(prefill) && returned.includes('</planning>') && returned.endsWith('</choices>'))
   await page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{async writeText(value){document.documentElement.dataset.copied=value}}})")
+  await detail.getByRole('button',{name:'复制',exact:true}).click()
+  assert.equal(await page.evaluate(()=>document.documentElement.dataset.copied),returned)
+  await detail.getByRole('button',{name:'查看含预填采用稿'}).click()
+  const complete=await detail.getByLabel('完整采用稿').textContent()
+  assert.equal(complete,prefill+returned)
   await detail.getByRole('button',{name:'复制',exact:true}).click()
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.copied),complete)
   await shot('full-raw')
@@ -209,7 +215,7 @@ try {
   const wire=floor.evidence.find((event:{seq:number})=>event.seq===source.contextSeq).data.messages
   assert.deepEqual(await top.evaluateAll(rows=>rows.map(el=>el.getAttribute('data-kind'))),[
     ...Array(source.entries!.findIndex(e=>e.marker==='world_lore_before')).fill('prompt'),
-    'world','scene','note','history','current',
+    'world','scene','world','note','history','current',
     ...source.entries!.slice(source.entries!.findIndex(e=>e.kind==='current')+1).filter(e=>e.kind==='text').map(()=>'prompt'),
   ])
   const presetHead=list.locator('.preset-head')
@@ -226,13 +232,14 @@ try {
   assert.equal(await chat.isVisible(),true)
   assert.ok(await list.locator('.prompt-toggle').evaluateAll(rows=>rows.every(el=>
     el.querySelectorAll(':scope > svg,:scope > i').length===1 && getComputedStyle(el).borderTopWidth==='0px')))
-  assert.doesNotMatch(await list.innerText(),/SYS|角色设定后|双轨正则/)
+  assert.doesNotMatch(await list.innerText(),/SYS|双轨正则/)
   assert.doesNotMatch(await list.innerText(),/前置 [0-9]|双轨正则/)
   assert.equal(await list.locator('details,summary,[title]').count(),0)
-  const room=list.locator('[data-kind="prompt"]').filter({has:page.getByText('角色与玩家的声线',{exact:true})})
+  const voice=source.entries!.find(e=>e.title.endsWith('的声线'))!
+  const room=list.locator('[data-kind="prompt"]').filter({has:page.getByText(voice.title,{exact:true})})
   const trigger=(row:typeof room)=>row.locator(':scope > .prompt-toggle')
   const well=(row:typeof room)=>row.locator(':scope > .prompt-body > .text-well pre')
-  const roomText=source.entries!.find(e=>e.title==='角色与玩家的声线')!.text
+  const roomText=voice.text
   await trigger(room).click()
   assert.equal(await well(room).textContent(),roomText)
   assert.equal(await room.locator('.slot-tag').count(),0)
@@ -241,7 +248,7 @@ try {
   assert.match(await room.locator('.well-fields').innerText(),/字（约 [\d,]+ tok）/)
   assert.ok((await top.locator('.prompt-toggle').allInnerTexts()).every(s=>!/[\d,]+ 字|tok/.test(s)))
   await page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{ async writeText(value) {document.documentElement.dataset.copied=value} }})")
-  await room.getByRole('button',{name:'复制角色与玩家的声线'}).click()
+  await room.getByRole('button',{name:'复制'+voice.title}).click()
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.copied),roomText)
   await trigger(room).click()
   await well(room).waitFor({state:'hidden'})
@@ -254,10 +261,12 @@ try {
   await list.evaluate(el=>el.scrollTop=0)
   const bounds=(await list.boundingBox())!
   for (const row of [top.first(),world,noteMount,history,tail,top.last()]) {
+    await trigger(row).scrollIntoViewIfNeeded()
     const box=(await trigger(row).boundingBox())!
     assert.ok(box.y>=bounds.y && box.y+box.height<=bounds.y+bounds.height+1,
       `${await trigger(row).innerText()} at ${box.y}–${box.y+box.height}, visible range ${bounds.y}–${bounds.y+bounds.height}`)
   }
+  await list.evaluate(el=>el.scrollTop=0)
   await shot('prompt-order-full')
   await page.locator('.panel').screenshot({path:join(out,'prompt-order.png')})
   await trigger(world).click()

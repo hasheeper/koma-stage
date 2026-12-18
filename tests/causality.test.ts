@@ -191,6 +191,12 @@ it('binds 17 turns to three guarded steps, rolls back the join, and isolates the
     expect(second.quote).toBe('本轮原句12。')
     expect(second.mutations.filter(m=>m.path.startsWith('/graph/satellites/'))).toHaveLength(4)
     expect(third.mutations).toEqual([])
+    const report=gmFloor()!.presentation
+    expect(report.recap?.episodes.find(e=>e.id===last.id)?.deltas).toEqual(last.deltas)
+    expect(report.appliedChanges).toEqual([first,second,third].map(episode=>({
+      sourceEpisodeId:episode.sourceEpisodeId,
+      changes:episode.mutations.filter(m=>m.op!=='touch').map(({path,op})=>({path,op})),
+    })))
     expect(run().inspirationBonus).toBe(8)
     expect(run().web.nodes.light.repeatCount).toBe(1)
     expect(run().snapshots).toHaveLength(1)

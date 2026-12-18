@@ -60,6 +60,9 @@ export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<nu
   page.setDefaultTimeout(20000)
   const errors:string[]=[]
   page.on('pageerror',error=>errors.push(error.message))
+  page.on('console',message=>{
+    if (message.type()==='warning' && message.text().startsWith('Koma Live ')) errors.push(message.text())
+  })
   const view=()=>ledger.view('local')
   const read=()=> (ledger.readCheckpoint(view().checkpointId) as State).game.run
   const f=page.frameLocator('iframe')
@@ -138,7 +141,7 @@ export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<nu
       await f.locator('#mapEntry').click()
       const map=f.locator('#stage[data-mode="map"] #map.has-model')
       if(slice===8) {
-        assert.equal(vitals.hyd,0)
+        assert.ok(vitals.hyd <= 20, '三次餐厨后应处于岸上房间关闭的低凝润区间')
         await map.locator('.callout[data-zone="3"][aria-disabled="true"]').waitFor()
         await page.screenshot({path:join(out,'pool-low-hyd.png')})
       }
@@ -172,7 +175,9 @@ export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<nu
       assert.equal(opening.presentation.display.zone?.title,name)
       assert.equal(opening.presentation.display.zone?.zoneTurn,1)
       assert.equal(await f.locator('#hull').isVisible(),room==='pool')
-      assert.equal(await f.locator('.lutie').isVisible(),true)
+      await f.locator('.lutie').waitFor({state:'visible'})
+      await f.locator('.lutie__rig canvas').first().waitFor({state:'visible'})
+      assert.deepEqual(errors,[])
       const space=room==='pool'?'window':room==='living'||room==='bedroom'?'shore_living':'shore_other'
       await checkSound(space)
       await checkAssembly(room)

@@ -3,12 +3,13 @@ import { computed, ref, useId } from 'vue'
 import type { Recap } from '@koma/protocol'
 import AppIcon from './AppIcon.vue'
 import AskMarkdown from './AskMarkdown.vue'
-import type { RecapSource } from './stream'
+import type { AppliedChanges, RecapSource } from './stream'
 import type { EpisodeAnchor } from './zones'
 
 const props = defineProps<{
   recap?: Recap
   source?: RecapSource
+  applied?: AppliedChanges
   anchors?: EpisodeAnchor[]
   raw?: boolean
   showOverview?: boolean
@@ -17,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ jump: [turnId: string] }>()
 const changed = ref(new Map<string, boolean>())
 const detailId = useId()
+const operations = {add:'新增',remove:'移除',update:'更新'}
 const rawText = computed(() => props.source && JSON.stringify(props.source, null, 2))
 const episodes = computed(() => props.recap?.episodes ?? props.anchors?.map(anchor => ({
   id: anchor.id, title: anchor.title, startTurn: anchor.start, endTurn: anchor.end,
@@ -26,6 +28,7 @@ const rows = computed(() => episodes.value.map((episode, index) => {
   const key = `${episode.id}/${episode.startTurn}`
   return {
     ...episode, key,
+    changes: props.applied?.find(entry => entry.sourceEpisodeId === episode.id)?.changes,
     open: changed.value.get(key) ?? index === episodes.value.length - 1,
     target: props.anchors?.find(anchor => anchor.start === episode.startTurn && anchor.end === episode.endTurn)?.turnId,
     range: episode.startTurn === episode.endTurn ? `第 ${episode.startTurn} 轮` : `第 ${episode.startTurn}–${episode.endTurn} 轮`,
@@ -52,10 +55,18 @@ const rows = computed(() => episodes.value.map((episode, index) => {
           <div v-show="episode.open || rows.length===1" :id="detailId+'-'+index" class="episode-body">
             <blockquote v-if="episode.highlight">{{ episode.highlight }}</blockquote>
             <AskMarkdown v-if="episode.summary" :text="episode.summary"/>
-            <dl v-if="episode.deltas.length" aria-label="本幕推演">
+            <p v-if="episode.deltas.length" class="archive-note">{{ source || episode.changes ? 'GM 推演提案' : '复盘记录' }}</p>
+            <dl v-if="episode.deltas.length">
               <div v-for="(delta,i) in episode.deltas" :key="i"><dt>{{ delta.label }}</dt><dd>{{ delta.value }}</dd></div>
             </dl>
-            <p v-if="!episode.highlight && !episode.summary && !episode.deltas.length" class="archive-note">此幕仅留存轮次。</p>
+            <template v-if="episode.changes">
+              <p class="archive-note">守门后实际生效差分{{ episode.changes.length ? '' : ' · 本幕无状态变化' }}</p>
+              <dl v-if="episode.changes.length" aria-label="本幕实际生效差分">
+                <div v-for="change in episode.changes" :key="change.path"><dt>{{ operations[change.op] }}</dt><dd>{{ change.path }}</dd></div>
+              </dl>
+            </template>
+            <p v-else-if="source && episode.deltas.length" class="archive-note">本幕未留存生效差分</p>
+            <p v-else-if="!episode.highlight && !episode.summary && !episode.deltas.length" class="archive-note">此幕仅留存轮次。</p>
           </div>
         </li>
       </ul>

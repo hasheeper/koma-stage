@@ -68,6 +68,9 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await playing.waitFor()
     const branch=view().branchId
     assert.equal(run().slice,5)
+    await playUntil(10)
+    assert.equal(run().firstSolo,'completed')
+    assert.equal(run().recognitions?.[0]?.itemId,run().items[0].id)
     await f.locator('#mapEntry').click()
     await f.locator('[data-map-action="open-outing"]').click()
     await f.locator('[data-outing-mode="carry"]').click()

@@ -10,7 +10,7 @@ const config=await (await fetch(url+'/api/bootstrap')).json()
 assert.deepEqual(config.modelLabels,['Mock GM','Mock Writer'])
 const out=resolve(process.env.STAGE_SHOTS_DIR ?? 'test-results/scene-recap')
 await mkdir(out,{recursive:true})
-const browser=await chromium.launch({headless:false,channel:'msedge'})
+const browser=await chromium.launch({headless:!process.env.STAGE_HEADED,channel:process.env.STAGE_BROWSER_CHANNEL})
 try {
   const page=await browser.newPage({viewport:{width:1440,height:760},deviceScaleFactor:2,reducedMotion:'reduce'})
   await page.goto(url+'/?view=runtime')
@@ -32,7 +32,9 @@ try {
   const secondToggle=second.getByRole('button',{name:'窗上的雨声',exact:true})
   assert.equal(await firstToggle.getAttribute('aria-expanded'),'false')
   assert.equal(await secondToggle.getAttribute('aria-expanded'),'true')
-  assert.match(await firstToggle.innerText(),/稳固认知 · 光/u)
+  assert.doesNotMatch(await firstToggle.innerText(),/稳固认知/u)
+  assert.match(await second.innerText(),/GM 推演提案[\s\S]*守门后实际生效差分/u)
+  assert.match(await second.getByLabel('本幕实际生效差分').innerText(),/\/graph\/satellites\//u)
   assert.match(await second.innerText(),/明天再听。[\s\S]*生成伴星[\s\S]*杯沿的亮纹/u)
   assert.match(await card.innerText(),/共 4 轮 · 2 幕/u)
   const jump=second.getByRole('button',{name:'定位到第 2–4 轮'})
@@ -42,6 +44,7 @@ try {
   })
   assert.deepEqual(await style(),['0px','rgba(0, 0, 0, 0)','rgb(128, 128, 128)','12px'])
   await jump.hover()
+  await page.waitForFunction(()=>document.querySelector('.episode-jump:hover'))
   assert.deepEqual(await style(),['0px','rgb(40, 40, 40)','rgb(224, 224, 224)','12px'])
   const nodes=[cluster.locator('.player-message'),cluster.locator(':scope > .turn-process'),card]
   for(let i=1;i<nodes.length;i++) {

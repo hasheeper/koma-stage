@@ -9,6 +9,7 @@ const errorText = (v: unknown) => str(v).trim().replace(/^(?:\[\s*\]|\{\s*\})$/,
 export const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 type Floor = History[number]
 export type RecapSource = NonNullable<Floor['presentation']['recapSource']>
+export type AppliedChanges = NonNullable<Floor['presentation']['appliedChanges']>
 type Status = 'running' | 'done' | 'failed' | 'cancelled'
 export type ToolRow = {
   id: string

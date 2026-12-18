@@ -184,7 +184,8 @@ export async function runAgent<S>(
     try {
       const value =
         name === 'run_writer'
-          ? await writer(writerCall.parse(input), id, activeSignal)
+          // Native and text tools already validated the work's schema, including its extensions.
+          ? await writer(input as WriterCall, id, activeSignal)
           : stage(tools[name].execute(outcome.state, input, event, catalog),
               policy.lane === 'agent' && policy.stopAfter === name)
       emit('tool_result', wire({ name, toolCallId: id, value }))
@@ -201,7 +202,7 @@ export async function runAgent<S>(
     }
   }
   if (policy.lane === 'direct_writer') {
-    await invoke('run_writer', policy.writer, randomUUID())
+    await invoke('run_writer', writerCall.parse(policy.writer), randomUUID())
   } else {
     if (
       !Number.isSafeInteger(policy.maxSteps) ||
@@ -226,7 +227,8 @@ export async function runAgent<S>(
     }
     const declared=line ? catalogTools : specs
     if (!models) throw Error('导演需要模型绑定')
-    const {protocol:_, toolTransport, ...settings} = models('gm', event.action, signal, emit, { left: policy.maxSteps * 3 })
+    const presetId = models.mock && policy.sampleId ? policy.sampleId : event.action
+    const {protocol:_, toolTransport, ...settings} = models('gm', presetId, signal, emit, { left: policy.maxSteps * 3 })
     const history=line ? replay(line,toolTransport==='text_compat') : []
     const recall = memory?.recall(initial)
     const projected = extension.projectContext(initial,event,catalog,recall?.episodes,memory?.coveredScenePaths,!!line)

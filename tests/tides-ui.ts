@@ -149,7 +149,7 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
         await lookback.click()
         await send('respondScene',accept)
         await choices.waitFor()
-        assert.match(writer,/我已在池边提起水箱回望/)
+        assert.match(writer,/Yuma\s*已在池边提起水箱回望/)
         assert.equal(read().caseRecalled,true)
         assert.equal(await lookback.isVisible(),false)
       }

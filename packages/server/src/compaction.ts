@@ -72,7 +72,7 @@ function material<S>(db:DatabaseSync,app:KomaApp<S>,line:Line,head:string) {
   for (const item of sources(db,app.agent!,head,line.anchor,true)) {
     const {checkpointId,episodes,...details}=item
     const index=wire({checkpointId,action:item.action,clientRequestId:item.clientRequestId,
-      origin:item.player?.playerOrigin,zone:item.zone,
+      origin:item.player?.playerOrigin,eventOrigin:item.eventOrigin,zone:item.zone,
       ...(pending.has(checkpointId) && {stateDelta:item.stateDelta})})
     if (Object.keys(details).length) {
       const data=wire({checkpointId,...details})

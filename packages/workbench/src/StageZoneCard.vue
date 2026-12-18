@@ -61,7 +61,7 @@ const counts = computed(() => {
     </header>
     <template v-if="archived">
       <StageRecapBody :id="bodyId" class="archive-body" :class="{'archive-detail':raw || episodeCount===1}"
-        :recap="recap" :source="report?.recapSource" :anchors="zone.episodes"
+        :recap="recap" :source="report?.recapSource" :applied="report?.appliedChanges" :anchors="zone.episodes"
         :raw="raw" :show-overview="!episodeCount" :rule-error="report?.recapRuleError" @jump="id=>$emit('enter',id)"/>
       <div v-if="raw && $slots.audit" class="archive-audit"><slot name="audit"/></div>
     </template>

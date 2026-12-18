@@ -1,5 +1,4 @@
 import type { ModelSettings } from './model-settings'
-import {floorDisplay,type InspectorStyle} from './inspector'
 import { type ModelAccess, errorDetail, wire } from './models'
 import { Journal, type Ticket } from './journal'
 import { runAgent, reduceMutation, type Staged } from './agent'
@@ -7,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import {
   sameMount, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
-  playerMessage, publicReply, wireJson,
+  playerOrigin, playerMessage, publicReply, wireJson,
   recap as recapSchema, recapEpisode, type Recap,
   type PublicReply, type TaskEvent,
   receipt as receiptSchema,
@@ -24,8 +23,23 @@ import {
 import { branchName, canonical, hash, transaction } from './database'
 import { Compactor } from './compaction'
 import { workingMemory } from './working-memory'
-import { blame, inspectMemories, publishChanges, readEpisode, recentEpisodes, runPath, sceneChanges } from './causality'
+import { blame, inspectMemories, publishChanges, readEpisode, recentEpisodes, recapChanges, runPath, sceneChanges } from './causality'
 import { stateReferences } from './state-references'
+const floorDisplay = z.object({
+  zone: zoneRef.optional(),
+  label: z.string(),
+  text: z.string().optional(),
+  playerOrigin: playerOrigin.optional(),
+  eventOrigin: z.string().optional(),
+  response: z.string().optional(),
+  summary: z.array(z.string()).optional(),
+  featured: z.boolean().optional(),
+  sidecars: z
+    .array(
+      z.object({ label: z.string(), status: z.enum(['emitted', 'dropped_stale']), floorId: z.string() }),
+    )
+    .optional(),
+})
 type Code = z.infer<typeof errorCode>
 export class Rejected extends Error {
   constructor(readonly code: Code, readonly executionId?: string, cause?: unknown) {
@@ -127,13 +141,15 @@ export class Ledger<S> {
   private readonly compactor:Compactor<S>
   constructor(
     readonly db: DatabaseSync,
-    readonly extension: KomaApp<S> & Pick<InspectorStyle, 'stream'> & Partial<Pick<InspectorStyle, 'actions'>>,
+    readonly extension: KomaApp<S>,
     readonly release: string,
     readonly models?: ModelAccess,
     readonly demo=false,
     readonly settings?: ModelSettings,
     journal?: Journal,
   ) {
+    if (extension.floorActions?.some(action => extension.stateOnlyActions?.includes(action)))
+      throw Error('同一动作不能同时预分配楼层和仅提交状态')
     this.journal=journal ?? new Journal(db)
     this.compactor=new Compactor(db,extension,id=>this.readCheckpoint(id),(id,data)=>{
       const first=this.statement(`SELECT e.sessionId,e.branchId,e.clientRequestId,v.mountId,v.mountEpoch
@@ -396,9 +412,6 @@ export class Ledger<S> {
     return true
   }
   private readonly active=new Map<string,{scope:Identity;controller:AbortController}>()
-  private admits(action:string) {
-    return this.extension.stream?.actions.includes(action) ?? true
-  }
   recentEpisodes(sessionId:string) {
     return recentEpisodes(this.db,this.session(sessionId).checkpointId)
   }
@@ -438,7 +451,7 @@ export class Ledger<S> {
   }
   // If the GM submitted first, item recognitions must still name its real narrative floor.
   private joinedFloor(head:string,action:string,payload:Json) {
-    const join=this.extension.stream?.settlement
+    const join=this.extension.settlement
     if(action!==join?.confirm || !payload || typeof payload!=='object' || Array.isArray(payload) || typeof payload.decisionId!=='string') return
     const row=this.statement(`${runPath}
       SELECT f.id FROM floors f JOIN lineage l ON l.id=f.checkpointId WHERE f.action=? AND json_extract(f.input,'$.decisionId')=? ORDER BY l.depth LIMIT 1`).get(head,join.submit,payload.decisionId)
@@ -449,8 +462,9 @@ export class Ledger<S> {
     const get = this.statement(
       `SELECT f.id,f.action,f.input,f.presentation,e.receipt,e.evidence FROM floors f JOIN executions e ON e.id=f.executionId WHERE f.checkpointId=?`,
     )
-    const join=this.extension.stream?.settlement
+    const join=this.extension.settlement
     const updates=new Map<string,unknown>()
+    const changes=recapChanges(this.db,session.checkpointId)
     const legacyJoins=new Map<string,{quote:string;changes:string[]}>()
     // Only receipts on this head's immutable path may complete an inherited GM floor.
     if(join) {
@@ -480,10 +494,9 @@ export class Ledger<S> {
       const shot=prefix && oldLines.find(line=>line.startsWith(prefix))
       const historical = shot && prefix ? {quote:shot.slice(prefix.length),changes:oldLines.filter(line=>line!==shot)} : undefined
       if(action===join?.confirm && decision && historical) legacyJoins.set(decision,historical)
-      if(!this.admits(action)) return []
       const published = recapSchema.safeParse(result.recap)
       const isSettlement = (action===join?.submit || action===join?.localSubmit) && !!decision
-      const recapTool = this.extension.actions?.[action]?.recapTool ?? (isSettlement ? action : undefined)
+      const recapTool = this.extension.actionPolicies?.[action]?.recapTool ?? (isSettlement ? action : undefined)
       const isPending = isSettlement && result.awaitingConfirmation===true && !updates.has(String(row.id))
       const archived = isSettlement
         ? updates.get(String(row.id)) ?? legacyJoins.get(decision!) ?? result.recap ?? result.sceneRecap ?? historical
@@ -504,6 +517,7 @@ export class Ledger<S> {
       const evidence: Json = row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId)
         .filter(event=>event.kind!=='compaction' || visible.has(String(record(event.data)?.coveredThroughCheckpointId))))
       const recapSource = recap && recapTool ? recapEvidence(evidence,recapTool) : undefined
+      const appliedChanges = recap && changes.get(String(row.id))
       for (const item of stored.turns ?? []) {
         if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'value')) continue
         // v0.4 Writer floors predate the publication tag; their committed value was the scene.
@@ -524,7 +538,8 @@ export class Ledger<S> {
         outputs.push({scope: 'scene', text: stored.display.response})
       return [{
         id: String(row.id), checkpointId: String(p.id), canFork: this.canRestore(String(p.id)),
-        action, input, presentation: {...stored, outputs, pages, ...(recap && {recap}), ...(recapSource && {recapSource})}, receipt,
+        action, input, presentation: {...stored, outputs, pages, ...(recap && {recap}),
+          ...(recapSource && {recapSource}), ...(appliedChanges && {appliedChanges})}, receipt,
         evidence,
       }]
 
@@ -593,9 +608,9 @@ export class Ledger<S> {
     const original=z.object({action:z.string(),payload:wireJson,expectedCheckpointId:z.string()}).parse(JSON.parse(String(row.data)))
     const {action,payload}=original
     if (operation==='retry') {
-      if (row.branchId!==initial.branchId || !['failed','cancelled'].includes(String(row.status)) || !this.admits(action)) return reject('INVALID_ACTION')
+      if (row.branchId!==initial.branchId || !['failed','cancelled'].includes(String(row.status)) || this.extension.stateOnlyActions?.includes(action)) return reject('INVALID_ACTION')
       const pending=this.extension.agent?.pending?.(this.readCheckpoint(initial.checkpointId))
-      const background = action===this.extension.stream?.settlement?.submit && pending?.decisionId === record(payload)?.decisionId
+      const background = action===this.extension.settlement?.submit && pending?.decisionId === record(payload)?.decisionId
       const saved=this.lookup(scope,scope.branchId,scope.clientRequestId)
       if (saved) return {receipt:saved,snapshot:this.view(scope.sessionId)}
       this.checkHead(scope,scope.expectedCheckpointId)
@@ -608,14 +623,14 @@ export class Ledger<S> {
       return this.execute({...scope,action,payload})
     }
     this.checkHead(scope,scope.expectedCheckpointId)
-    if (row.status!=='done' || row.checkpointId!==initial.checkpointId || typeof row.parent!=='string' || !this.extension.actions?.[action]?.reroll)
+    if (row.status!=='done' || row.checkpointId!==initial.checkpointId || typeof row.parent!=='string' || !this.extension.actionPolicies?.[action]?.reroll)
       return reject('INVALID_ACTION')
     const {snapshot}=await this.execute({...scope,clientRequestId:'reroll/'+scope.clientRequestId,action:'fork',payload:{sourceCheckpointId:row.parent}})
     return this.execute({...snapshot,expectedCheckpointId:row.parent,clientRequestId:scope.clientRequestId,action,payload})
   }
   returnBeforeEntry(c:Command) {
     const {openingAction}=z.strictObject({openingAction:z.string()}).parse(c.payload)
-    const entryAction=this.extension.actions?.[openingAction]?.entryAction
+    const entryAction=this.extension.actionPolicies?.[openingAction]?.entryAction
     const head=this.checkHead(c,c.expectedCheckpointId)
     const entry=this.statement('SELECT f.action,c.parent FROM floors f JOIN checkpoints c ON c.id=f.checkpointId WHERE f.checkpointId=?').get(head.checkpointId)
     if (!entryAction || entry?.action!==entryAction || typeof entry.parent!=='string') return reject('INVALID_ACTION')
@@ -786,8 +801,8 @@ export class Ledger<S> {
           return reject('HEAD_STALE')
       } else if (head !== c.expectedCheckpointId) return reject('HEAD_STALE')
       const control = ['fork', 'switch', 'resetRun'].includes(c.action)
-      const admitted=this.admits(c.action)
-      const reservedFloor = !control && admitted && this.extension.floorActions?.includes(c.action) ? randomUUID() : undefined
+      const reservedFloor = !control && this.extension.floorActions?.includes(c.action)
+        ? staged?.floorId ?? randomUUID() : undefined
       const sourceFloor=reservedFloor ?? this.joinedFloor(head,c.action,c.payload)
       let outcome = control ? null : staged?.outcome ?? this.extension.apply(state,c.action,c.payload,sourceFloor,undefined,c.clientRequestId)
       if (staged && (staged.deferred || sourceHead!==head)) {
@@ -838,7 +853,7 @@ export class Ledger<S> {
           outcome.state,
           outcome.display?.label ?? c.action,
         )
-        if(admitted) {
+        if (!this.extension.stateOnlyActions?.includes(c.action)) {
           floorId = staged?.floorId ?? reservedFloor ?? randomUUID()
           this.statement('INSERT INTO floors(id,branchId,checkpointId,action,input,presentation,executionId) VALUES(?,?,?,?,?,?,?)')
             .run(floorId,c.branchId,checkpointId,c.action,canonical(c.payload),

@@ -100,6 +100,7 @@ type Source = {
   clientRequestId?:string
   recap?:Json
   player?:PlayerMessage
+  eventOrigin?:string
   performance?:Json[]
   zone?:Json
   stateDelta?:Json[]
@@ -135,6 +136,7 @@ export function sources<S>(db:DatabaseSync,agent:AgentExtension<S>,head:string,a
       const display=JSON.parse(String(row.display))
       if (row.action) item.action=String(row.action)
       if (row.title) item.recap=wire({title:row.title,overview:row.overview})
+      if (display?.eventOrigin) item.eventOrigin=display.eventOrigin
       if (display?.playerOrigin) item.player={text:display.text,playerOrigin:display.playerOrigin}
       else if (row.input && row.input!=='{}') item.input=JSON.parse(String(row.input))
       if (display?.zone) item.zone=display.zone

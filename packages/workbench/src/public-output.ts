@@ -1,6 +1,6 @@
 import type { PlayerOrigin, PublicReply } from '@koma/protocol'
 
-const methods = { free_text: '自由输入', option: '预设选项', action: '游戏操作' }
+const methods = { free_text: '自由输入', option: '预设选项', action: '游戏操作', gesture: '手势' }
 export function originLabel(origin?: PlayerOrigin) {
   return [origin?.channel?.label, origin?.method && methods[origin.method]].filter(Boolean).join(' · ')
 }

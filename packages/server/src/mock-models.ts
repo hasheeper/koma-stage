@@ -36,7 +36,7 @@ export function sampleModels(samples: Samples) {
     providerId: 'stage-mock',
     apiKey: '',
   })
-  return modelRunner(
+  const runner = modelRunner(
     { gm: binding('Mock GM'), writer: binding('Mock Writer') },
     (b, role, preset): Model => ({
       specificationVersion: 'v3',
@@ -73,4 +73,6 @@ export function sampleModels(samples: Samples) {
       },
     }),
   )
+  runner.mock = true
+  return runner
 }

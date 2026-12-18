@@ -1,4 +1,4 @@
-import { playerOrigin, zoneRef, z } from '@koma/protocol'
+import { z } from '@koma/protocol'
 
 // Optional, display-only vocabulary carried by the verified application entry.
 export const inspectorStyle = z.object({
@@ -28,17 +28,3 @@ export const inspectorStyle = z.object({
     .default({}),
 })
 export type InspectorStyle = z.output<typeof inspectorStyle>
-export const floorDisplay = z.object({
-  zone: zoneRef.optional(),
-  label: z.string(),
-  text: z.string().optional(),
-  playerOrigin: playerOrigin.optional(),
-  response: z.string().optional(),
-  summary: z.array(z.string()).optional(),
-  featured: z.boolean().optional(),
-  sidecars: z
-    .array(
-      z.object({ label: z.string(), status: z.enum(['emitted', 'dropped_stale']), floorId: z.string() }),
-    )
-    .optional(),
-})

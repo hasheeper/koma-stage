@@ -70,7 +70,7 @@ function migrate(path: string): Stored {
   value.slots.writer = importBinding('writer', previous.writer)
   for (const [preset, b] of Object.entries(previous.profiles ?? {}))
     importBinding('profile/' + preset, b)
-  const fast = previous.profiles?.whisper ?? previous.repair
+  const fast = previous.profiles?.fast ?? previous.repair
   if (fast) value.slots.fast = importBinding('fast', fast)
   return value
 }
@@ -121,7 +121,7 @@ function bindingsFor(s: Stored) {
     )
       profiles[key.slice(8)] = resolve(sel, key)
   }
-  profiles.whisper = profiles.fast = fast
+  profiles.fast = fast
   return { gm: resolve(s.slots.gm!, 'gm'), writer, repair: fast, profiles }
 }
 export class ModelSettings {

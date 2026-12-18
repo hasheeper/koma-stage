@@ -1,6 +1,6 @@
 import type {InspectorStyle} from './inspector'
-import { resolve, relative, extname, basename } from 'node:path'
-import { readFile, stat } from 'node:fs/promises'
+import { resolve, relative, extname, basename, posix, sep } from 'node:path'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import { serve } from '@hono/node-server'
@@ -40,20 +40,17 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
     })
     return app
   }
-  async function asset(c: Context, root: string, publicSurface = false) {
+  async function asset(c: Context, root: string, allowed?: (path:string)=>boolean) {
     let path: string
     try {
       path = decodeURIComponent(c.req.path).replace(/^\/+/, '') || 'index.html'
     } catch {
       return c.notFound()
     }
-    const isSurfaceAsset = (name: string) =>
-      /^(prototype|references|design-studio)\//.test(name) &&
-      (name === 'design-studio/space.mjs' || /\.(html|css|js|json|webp|png|jpe?g|svg|woff2?|ttf|otf|mp[34]|m4a|ogg|wav|webm|ktx2|bin|gltf|glb|avif|ico)$/i.test(name))
-    if (publicSurface && !isSurfaceAsset(path)) return c.notFound()
+    if (allowed && !allowed(path)) return c.notFound()
     try {
       const file = await inside(root, path)
-      if (publicSurface && !isSurfaceAsset(relative(root, file))) return c.notFound()
+      if (allowed && !allowed(relative(root, file).split(sep).join('/'))) return c.notFound()
       const meta = await stat(file)
       if (!meta.isFile()) return c.notFound()
       const type = extname(file)==='.mjs' ? 'text/javascript' : getMimeType(extname(file)) ?? 'application/octet-stream'
@@ -83,9 +80,18 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       const info=options.info ?? (await verifyApp(root)).info
       if (apps.some(app=>app.appId===info.appId && app.release===info.release))
         throw Error('该版本已注册')
-      const entry=await inside(surfaceRoot,info.entries.surface)
+      const publicRoot=await realpath(surfaceRoot)
+      const packageRoot=await realpath(root)
+      const entry=await inside(publicRoot,info.entries.surface)
+      const surface=relative(publicRoot,entry).split(sep).join('/')
+      const directory=posix.dirname(surface)
+      const dirs=info.entries.publicDirs ?? (directory==='prototype'
+        ? ['prototype','references','design-studio'] : [directory])
+      const allowed=(name:string) => name!==info.entries.server.path &&
+        (name===surface || dirs.some(dir=>name.startsWith(dir+'/'))) &&
+        /\.(html|css|m?js|json|webp|png|jpe?g|svg|woff2?|ttf|otf|mp[34]|m4a|ogg|wav|webm|ktx2|bin|gltf|glb|avif|ico)$/i.test(name)
       const surfaceOrigin='http://'+hostname+':'+surfacePort
-      const surfaceURL=devUrl ? new URL(devUrl) : new URL(relative(surfaceRoot,entry),surfaceOrigin+'/')
+      const surfaceURL=devUrl ? new URL(devUrl) : new URL(surface,surfaceOrigin+'/')
       if (surfaceURL.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(surfaceURL.hostname) ||
         surfaceURL.username || surfaceURL.password) throw Error('开发入口须使用本机 HTTP 服务')
       surfaceURL.searchParams.set('hosted','1')
@@ -105,7 +111,7 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
           c.header('Content-Security-Policy','frame-ancestors '+origin)
           await next()
         })
-        site.get('*',c=>asset(c,Object.hasOwn(info.entries.shared ?? {},c.req.path.slice(1)) ? root : surfaceRoot,true))
+        site.get('*',c=>asset(c,Object.hasOwn(info.entries.shared ?? {},c.req.path.slice(1)) ? packageRoot : publicRoot,allowed))
         surfaceServers.push(serve({hostname,port:surfacePort,fetch:site.fetch}))
       }
       async function runtime() {

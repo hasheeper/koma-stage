@@ -37,6 +37,7 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
       expect((await confirm()).receipt.floorId).toBeNull()
     }
     const published = submit()!.presentation
+    expect(published.appliedChanges?.map(e=>e.sourceEpisodeId)).toEqual(['cup','rain'])
     const committed=ledger.recentEpisodes('local')
     expect(committed).toHaveLength(2)
     for (const {episodeId} of committed) {
@@ -68,6 +69,7 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
     if(!confirmFirst) {
       await issue('fork',{sourceCheckpointId:pendingHead})
       expect(submit()?.presentation.recap).toBeUndefined()
+      expect(submit()?.presentation.appliedChanges).toBeUndefined()
       expect(ledger.recentEpisodes('local')).toEqual([])
       expect((await confirm()).receipt.floorId).toBeNull()
       expect(ledger.recentEpisodes('local')).toHaveLength(2)

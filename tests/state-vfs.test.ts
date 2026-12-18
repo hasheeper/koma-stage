@@ -8,9 +8,43 @@ import { loadApp } from '../packages/server/src/app-package'
 import { database } from '../packages/server/src/database'
 import { Ledger } from '../packages/server/src/ledger'
 import { sampleModels } from '../packages/server/src/mock-models'
+import { sources } from '../packages/server/src/timeline'
 
 const root = resolve(process.env.LUTIE_ROOT ?? '../project-lutie','dist-koma/lutie.koma-app')
 const runtime = (name:string) => import(pathToFileURL(join(root,'prototype/js/runtime/game/'+name+'.js')).href)
+
+it('keeps the scene, greeting origin and confirmed GM floor with every inspector action hidden', async () => {
+  const {extension,info,samples,inspector} = await loadApp(root)
+  inspector.stream!.actions.length = 0
+  delete inspector.stream!.settlement
+  const db = database(':memory:')
+  try {
+    const ledger = new Ledger(db,extension,info.release,sampleModels(samples))
+    const initial = ledger.mount('local','hidden')
+    const issue = (action:string,payload:Json={}) => {
+      const view = ledger.view('local')
+      return ledger.execute({...view,action,payload,expectedCheckpointId:view.checkpointId,clientRequestId:randomUUID()})
+    }
+    const auto = await issue('greetWhisper',{reason:'season'})
+    expect(auto.receipt.floorId).toBeTruthy()
+    const [event] = sources(db,extension.agent!,auto.receipt.checkpointId,initial.checkpointId,true)
+    expect(event.eventOrigin).toBe('season')
+    expect(event.player).toBeUndefined()
+    const entry = await issue('enterScene',{room:'dining'})
+    expect(entry.snapshot.activeZone?.zoneId).toBe(entry.receipt.floorId)
+    await issue('openScene')
+    const close = await issue('respondScene',{pick:{kind:'close'},fullSerial:true})
+    const submit = () => ledger.history('local').find(f=>f.action==='commit_scene_settlement')
+    await expect.poll(submit).toBeDefined()
+    const confirmed = await issue('completeScene',{decisionId:close.receipt.clientRequestId})
+    expect(confirmed.receipt.floorId).toBeNull()
+    expect(confirmed.snapshot.view).toMatchObject({chamber:{phase:'settle'}})
+    const [episode] = ledger.recentEpisodes('local')
+    expect(ledger.readEpisode('local',episode.episodeId)?.gmFloorId).toBe(submit()!.id)
+  } finally {
+    db.close()
+  }
+})
 
 it('projects a fresh season into the real GM and Writer requests without copying the VFS into SQLite', async () => {
   const {extension,info,samples} = await loadApp(root)
