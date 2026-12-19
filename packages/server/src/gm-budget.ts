@@ -15,7 +15,12 @@ export function gmBudget(capacity?: ModelAccess['gmCapacity']) {
   const output = maximum && maximum < window
     ? maximum
     : Math.min(defaultOutputReserve, Math.max(1, Math.floor(window / 4)))
-  return { window, output, limit: window - output, configured }
+  const limit = window - output
+  return {
+    window, output, limit, configured,
+    sceneThreshold: Math.ceil(limit * 0.90),
+    emergencyThreshold: Math.ceil(limit * 0.95),
+  }
 }
 
 export function textProtocol(tools: ReadonlyMap<string,ToolSpec>) {

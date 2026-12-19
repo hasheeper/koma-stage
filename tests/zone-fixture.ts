@@ -51,7 +51,10 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
     const spec=agent.projectWriter(...args), mode=args[2].mode
     if(mode!=='opening' && mode!=='continue') return spec
     return {...spec,preset:{...spec.preset,assistantPrefill:prefill,mergePolicy:mode==='opening'?'single_user' as const:'none' as const,
-      sequence:[...spec.preset.sequence,{kind:'text' as const,id:'after-history',title:'本轮收束',role:'system' as const,
+      // This deck exercises authored in-chat placement independently of the work's default.
+      sequence:[...spec.preset.sequence.map(node=>node.kind==='marker' && node.marker==='gm_notes'
+        ? {...node,role:'system' as const,placement:{kind:'in_chat' as const,depth:spec.history.length,order:0}} : node),
+        {kind:'text' as const,id:'after-history',title:'本轮收束',role:'system' as const,
         placement:{kind:'sequence' as const},text:'承接上一幕可见的动作。'}]}}
   }}}
   const models = mockModels(async args=>{

@@ -1,4 +1,4 @@
-import { executionEvent, playerMessage, publicReply, type PublicReply, type PlayerOrigin, type ExecutionEvent, type Snapshot, type WriterPage, type ZoneRef } from '@koma/protocol'
+import { recoveryPoint, type RecoveryPoint, executionEvent, playerMessage, publicReply, type PublicReply, type PlayerOrigin, type ExecutionEvent, type Snapshot, type WriterPage, type ZoneRef } from '@koma/protocol'
 import type { Bootstrap, History } from './surface'
 
 export type Vocabulary = Bootstrap['vocabulary']
@@ -47,6 +47,7 @@ export type Turn = {
   failureLabel?: string
   priorFailures?: {id:string; label:string; events:ExecutionEvent[]}[]
   canRetry?: boolean
+  recovery?: RecoveryPoint
   canReroll?: boolean
   time: number
   floor?: Floor
@@ -176,6 +177,7 @@ export function makeTurns(
       error: message || (status === 'failed' && writerRow?.state === 'error' ? '本轮演出委派未通过校验。' : undefined),
       stack: errorText(err.stack),
       ...(status==='failed' && {failureLabel}),
+      recovery:recoveryPoint.safeParse(terminal.recovery).data,
       canRetry:(status==='failed' || status==='cancelled') && source===s.branchId && !v.execution.stateOnlyActions.includes(action) &&
         (input.expectedCheckpointId===s.checkpointId || action===settlement?.submit),
       canReroll:!!v.execution.policies[action]?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
@@ -185,7 +187,8 @@ export function makeTurns(
       featured: f?.presentation.display.featured ?? !!spec?.featured,
       compact,
       summary: p?.display.summary ?? (f && spec?.summary ? [] : undefined),
-      stage: executionStage(runningRole, active),
+      stage: runningRole==='gm' && object(modelEvent?.data).presetId==='verify_memory'
+        ? '正在查证旧事' : executionStage(runningRole, active),
     })
   }
   turns.sort((a, b) => a.time - b.time)

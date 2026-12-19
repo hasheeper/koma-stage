@@ -33,7 +33,7 @@ export async function nextRunFixture() {
   let calls=0
   let gift: string | undefined
   // Keep both short mock runs crossing the archive threshold independently of the host default.
-  const archiveTestWindow = 128_000
+  const archiveTestWindow = 80_000
   const models=mockModels(async args=>{
     calls++
     const {event,context}=currentTask(args)

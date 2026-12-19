@@ -262,7 +262,7 @@ export class Compactor<S> {
     if (line.anchor===head) return
     const estimate=this.estimate(head,line,models)
     const {meter,hasRecords}=estimate
-    if (!hasRecords || (reason==='scene' && meter.total<meter.limit*0.7)) return
+    if (!hasRecords || (reason==='scene' && meter.total<meter.sceneThreshold)) return
     const sessionId=String(this.db.prepare('SELECT sessionId FROM checkpoints WHERE id=?').get(head)!.sessionId)
     const controller=new AbortController()
     const id=randomUUID()

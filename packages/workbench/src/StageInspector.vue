@@ -188,7 +188,7 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :active-zone-id="current.activeZone?.zoneId"
       :busy="!!activeTurn || !!working"
       :can-configure="!!settings.current.value"
-      @retry="id=>replay(id,'retry')"
+      @retry="replay"
       @reroll="id=>replay(id,'reroll')"
       @models="openSettings('header')"
       @enter="enterZone"

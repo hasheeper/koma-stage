@@ -96,8 +96,8 @@ function fixture(transport:'native'|'text_compat', failFirst:boolean|'length'=fa
 }
 
 it.each(['native','text_compat'] as const)('replays a frozen prefix, compacts at the join and isolates sources with %s',async transport=>{
-  const {calls,compact,ledger,db,app,issue,summaries,root}=fixture(transport)
-  const large='原话'.repeat(6600)
+  const {calls,compact,ledger,db,app,issue,summaries,root}=fixture(transport,false,undefined,{contextWindow:55000,maxOutputTokens:5000})
+  const large='原话'.repeat(22000)
   await issue('turn',large)
   const {receipt}=await issue('half')
   expect(compact).toHaveLength(0)
@@ -140,7 +140,7 @@ it.each(['native','text_compat'] as const)('replays a frozen prefix, compacts at
 
 it('keeps the old anchor on failure, retries only the handoff and carries refs through three cuts',async()=>{
   const {issue,compact,summaries,db,root}=fixture('text_compat',true)
-  const large='旧'.repeat(13500)
+  const large='旧'.repeat(16200)
   await issue('turn',large)
   const {receipt}=await issue('joined')
   await expect.poll(()=>db.prepare("SELECT count(*) AS n FROM execution_events WHERE kind='compaction'").get()?.n).toBe(1)
@@ -231,11 +231,11 @@ it.each(['native','text_compat'] as const)('keeps all records in one %s request 
 
 it('uses 250k for scheduling and only raises the output request on a length retry', async()=>{
   const {issue,ledger,compact,calls}=fixture('native','length',undefined,{})
-  await issue('turn','旧'.repeat(121389))
+  await issue('turn','旧'.repeat(186533))
   await issue('joined')
   const s=ledger.view('s'), head=s.checkpointId
   const inspect=()=>ledger.inspectContext(s,head)!
-  expect(inspect().meter).toMatchObject({window:250000,limit:241808,output:8192,configured:false})
+  expect(inspect().meter).toMatchObject({window:250000,limit:241808,output:8192,configured:false,sceneThreshold:217628,emergencyThreshold:229718})
   expect(compact).toHaveLength(0)
   expect(calls[0].maxOutputTokens).toBeUndefined()
   ledger.manageContext(s,head,'start')
@@ -303,7 +303,7 @@ it('keeps a commit made during compression in the suffix, outside the frozen cut
   let release!:()=>void
   const hold=new Promise<void>(resolve=>{release=resolve})
   const {issue,compact,summaries,db,calls}=fixture('text_compat',false,hold)
-  await issue('turn','旧'.repeat(13500))
+  await issue('turn','旧'.repeat(16200))
   const joined=await issue('joined')
   await expect.poll(()=>compact.length).toBe(1)
   const later=await issue('later','压缩途中追加')

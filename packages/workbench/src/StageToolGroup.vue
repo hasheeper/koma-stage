@@ -17,13 +17,14 @@ function select(item:TraceItem) {
   field.value=item.type==='tool' && object(item.row.input).brief?'brief':'input'
 }
 function icon(item:TraceItem) {
+  if(item.type==='verification') return 'i-search'
   if(item.type==='repair') return 'i-wrench'
   if(item.type==='note') return 'i-annotate'
   if(item.row.state==='error') return 'i-alert'
   return item.row.name==='run_writer'?'i-clapper':'i-search'
 }
 function hint(item:TraceItem) {
-  if(item.type==='repair') return item.message
+  if(item.type==='repair' || item.type==='verification') return item.message
   if(item.type==='note') return item.text
   const {input,result,state}=item.row, args=object(input)
   if(state==='error') return '调用未能完成'
@@ -84,6 +85,10 @@ const firstIcon = computed(() => {
         <template v-else-if="item.type==='note'">
           <button class="trace-link" @click="emit('deck',item.round)"><AppIcon name="i-annotate"/>本场场记<AppIcon name="i-chevron"/></button>
           <p>{{ item.text }}</p>
+        </template>
+        <template v-else-if="item.type==='verification'">
+          <button class="trace-link" @click="emit('debug',item.id)"><AppIcon name="i-search"/>查看查证记录</button>
+          <p>{{ item.message }}</p>
         </template>
         <template v-else>
           <button class="trace-link" @click="emit('debug',item.id)"><AppIcon name="i-wrench"/>第 {{ item.count }} 次格式修复<AppIcon name="i-chevron"/></button>

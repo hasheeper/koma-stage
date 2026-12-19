@@ -15,7 +15,7 @@ const capacity=computed(()=>{
   if (!value) return ''
   const source=value.configured ? '已配置' : '宿主估算'
   return (props.info?.mock ? 'Mock · ' : '')+'窗口 '+amount(value.window)+'（'+source+'） · 输出预留 '+amount(value.output)+
-    ' · 剩余 '+amount(Math.max(0,value.limit-value.total))+' tokens · 场间 70% · 应急 90%'
+    ' · 剩余 '+amount(Math.max(0,value.limit-value.total))+' tokens'
 })
 function close() {open.value=false;pinned.value=false}
 function outside(e:Event) {if (!root.value?.contains(e.target as Node)) close()}
@@ -64,6 +64,10 @@ watch(()=>props.active,close)
           {{ percent>100 ? '超出预算' : '输入预算' }}
           <span v-if="percent>100">{{ amount(meter.total-meter.limit) }}</span>
           <span v-else>{{ amount(meter.total) }} / {{ amount(meter.limit) }}</span>
+        </div>
+        <div class="ask-context-caption">
+          <span>场间压缩 {{ shortAmount(meter.sceneThreshold) }}</span>
+          <span>应急 {{ shortAmount(meter.emergencyThreshold) }}</span>
         </div>
         <span class="sr-only">{{ capacity }}</span>
       </template>
@@ -114,6 +118,7 @@ watch(()=>props.active,close)
 .ask-context-records { --context-color: #e3cfa7; }
 .ask-context-row { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .ask-context-swatch { width: 6px; height: 6px; background: var(--context-color); border-radius: 50%; }
+.ask-context-caption + .ask-context-caption { margin-top: 2px; padding-top: 0; border: 0; }
 .ask-context-caption { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 @keyframes ask-context-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .ask-context-tip { animation: none; } }

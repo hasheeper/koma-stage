@@ -3,6 +3,7 @@ import {object, type ToolRow, type Turn} from './stream'
 export type TraceItem =
   | {type:'tool'; label:string; row:ToolRow; seq:number}
   | {type:'note'; label:string; round:number; text:string; seq:number}
+  | {type:'verification'; id:string; label:string; message:string; seq:number}
   | {type:'repair'; id:string; label:string; message:string; seq:number; count:number}
 
 const states = {run:'正在',done:'已',error:'未能',stopped:'已停止'}
@@ -40,6 +41,14 @@ export function turnProcess(turn:Turn, inZone:boolean):TraceItem[] {
   let count = 0
   for (const e of turn.events) {
     const d = object(e.data), id = String(d.toolCallId)
+    if (e.kind==='writer_response' && typeof d.question==='string') {
+      const reply=turn.events.find(row=>row.kind==='writer_response' && object(row.data).questionSeq===e.seq)
+      const checked=object(reply?.data)
+      const ids=Array.isArray(checked.ids) ? checked.ids.join('、') : ''
+      const elapsed=reply ? ((reply.at-e.at)/1000).toFixed(1)+' 秒' : ''
+      const message=[d.question,checked.note,ids,elapsed].filter(Boolean).join(' · ')
+      items.push({type:'verification',id,label:reply?'旧事查证完成':'Writer 请求查证',seq:e.seq,message})
+    }
     if (e.kind==='format_error') {
       issues.set(id,{seq:e.seq,message:String(object(d.error).message ?? '')})
     }

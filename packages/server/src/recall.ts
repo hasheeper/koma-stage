@@ -62,7 +62,7 @@ export function selectEpisodes(rows: Candidate[], lens: readonly LensEntry[], li
   return { episodes, tokens }
 }
 
-export function recallEpisodes(db: DatabaseSync, head: string, paths: string[], lens: readonly LensEntry[]) {
+export function recallEpisodes(db: DatabaseSync, head: string, paths: string[], lens: readonly LensEntry[], limits?:Limits) {
   const picked = lens.filter(x => x.target === 'episode').map(x => x.id)
   const rows = db.prepare(`${runPath}, visible AS (
     SELECT e.episodeId, e.digest, e.quote, row_number() OVER (ORDER BY l.depth,e.startTurn DESC) AS recency
@@ -82,5 +82,5 @@ export function recallEpisodes(db: DatabaseSync, head: string, paths: string[], 
     if (row.path) entry.hits.push({path:String(row.path), op:String(row.op)})
     candidates.set(id,entry)
   }
-  return selectEpisodes([...candidates.values()],lens)
+  return selectEpisodes([...candidates.values()],lens,limits)
 }

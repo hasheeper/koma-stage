@@ -14,6 +14,7 @@ import {
   sameMount,
   receipt,
   failure,
+  recoveryPoint,
   z,
   type Command,
   type Json,
@@ -169,6 +170,15 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         error:'无法同步当前进度，请重新打开留影簿核对。'})
     }
   }
+  async function recoverReceipt(scope:Pick<Command,'mountId'|'branchId'>,clientRequestId:string) {
+    const live=snapshot.parse(await (await client.api.view.$get()).json())
+    if (live.mountId!==scope.mountId || current.value?.mountId!==scope.mountId) return
+    const response=await client.api.receipt.$post({
+      json:{...identity.parse(live),sourceBranchId:scope.branchId,clientRequestId},
+    })
+    const saved=response.ok ? (await response.json()).receipt : null
+    if (saved) return {live,saved}
+  }
   async function send(c: Command, fromGame = false) {
     const departure = current.value
     if (!departure || !sameMount(departure, c)) return
@@ -190,18 +200,9 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         r = await client.api.command.$post({ json: c })
       } catch (e) {
         // A lost HTTP response may follow a successful COMMIT. Read the receipt using the current mount.
-        const live = snapshot.parse(await (await client.api.view.$get()).json())
-        if (live.mountId !== c.mountId) throw e
-        const recovered = await client.api.receipt.$post({
-          json: {
-            ...identity.parse(live),
-            sourceBranchId: c.branchId,
-            clientRequestId: c.clientRequestId,
-          },
-        })
-        const saved = recovered.ok ? (await recovered.json()).receipt : null
-        if (!saved) throw e
-        apply(live, fromGame ? saved : undefined)
+        const recovered=await recoverReceipt(c,c.clientRequestId)
+        if (!recovered) throw e
+        apply(recovered.live, fromGame ? recovered.saved : undefined)
         return
       }
       if (!r.ok) throw await r.json()
@@ -237,27 +238,31 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         payload,
       })
   }
-  async function replay(executionId:string, operation:'retry'|'reroll') {
+  async function replay(executionId:string, operation:'retry'|'resume'|'reroll') {
     const scope=current.value
     if (!scope || working.value) return
     const input = z.object({action:z.string(),payload:z.json()}).safeParse(
       records.value.get(executionId)?.findLast(event=>event.kind==='running')?.data)
-    if (operation==='retry' && !input.success) return
+    if (operation!=='reroll' && !input.success) return
+    const failureEvent=records.value.get(executionId)?.findLast(e=>e.kind==='failed' || e.kind==='cancelled')
+    const point=z.object({recovery:recoveryPoint}).safeParse(failureEvent?.data).data?.recovery
+    if (operation==='resume' && !point) return
     const clientRequestId=crypto.randomUUID()
-    const handshake = operation==='retry' && input.success ? {
-      ...identity.parse(scope),type:'ui.surface.retry',executionId,requestId:clientRequestId,action:input.data.action,
+    const requestId=operation==='resume' ? point!.clientRequestId : clientRequestId
+    const handshake = operation!=='reroll' && input.success ? {
+      ...identity.parse(scope),type:'ui.surface.retry',executionId,requestId,action:input.data.action,
     } as const : undefined
     let complete!: (outcome:RetryOutcome)=>void
     const result=new Promise<RetryOutcome>(resolve=>{complete=resolve})
-    const attempt=operation==='retry' && input.success ? {scope,...input.data,result} : undefined
+    const attempt=operation!=='reroll' && input.success ? {scope,...input.data,result} : undefined
     let outcome: RetryOutcome = {error:unavailable}
-    forwarded.add(clientRequestId)
+    forwarded.add(requestId)
     working.value++
     if (attempt) retrying=attempt
     if (handshake) port?.postMessage({...handshake,phase:'start'})
     try {
       const response=await client.api.executions[':id'].replay.$post({param:{id:executionId},json:{
-        ...identity.parse(scope),expectedCheckpointId:scope.checkpointId,clientRequestId,operation,
+        ...identity.parse(scope),expectedCheckpointId:scope.checkpointId,clientRequestId,operation,attempt:operation!=='reroll' ? point?.attempt : undefined,
       }})
       const body=await response.json()
       if (response.ok && 'snapshot' in body) {
@@ -271,12 +276,16 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         else if (!('executionId' in body)) error.value='这次操作未能送达，请再试一次。'
       }
     } catch {
-      error.value='这次操作未能送达，请再试一次。'
+      const recovered=handshake && await recoverReceipt(scope,requestId).catch(()=>undefined)
+      if (recovered) {
+        apply(recovered.live,recovered.saved)
+        outcome={receipt:recovered.saved}
+      } else error.value='这次操作未能送达，请再试一次。'
     } finally {
       if (handshake && current.value && sameMount(scope,current.value)) port?.postMessage({...handshake,phase:'end',outcome})
       complete(outcome)
       if (retrying===attempt) retrying=undefined
-      forwarded.delete(clientRequestId)
+      forwarded.delete(requestId)
       working.value--
     }
   }

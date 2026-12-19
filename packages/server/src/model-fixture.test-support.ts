@@ -38,6 +38,23 @@ export function currentTask(args:Parameters<Generate>[0]) {
     if (part.type!=='text') throw Error('Missing task text')
     return JSON.parse(part.text)
   })
-  const context=Object.assign({},...messages.map(m=>m.context))
-  return {...messages.at(-1),context}
+  const context:Record<string,any>={}
+  const lore=new Map<string,unknown>()
+  const id=(item:{bookId:string;entryId:string})=>JSON.stringify([item.bookId,item.entryId])
+  function merge(target:Record<string,any>,changes:Record<string,any>) {
+    for (const [key,value] of Object.entries(changes)) {
+      if (value && typeof value==='object' && !Array.isArray(value)) merge(target[key] ??= {},value)
+      else target[key]=value
+    }
+  }
+  for (const task of messages) {
+    merge(context,task.context ?? {})
+    for (const path of task.contextRemoved ?? []) {
+      const parent=path.slice(0,-1).reduce((node:any,key:string)=>node[key],context)
+      delete parent[path.at(-1)]
+    }
+    for (const entry of task.loreCandidates ?? []) lore.set(id(entry),entry)
+    for (const entry of task.directoryRemoved?.loreCandidates ?? []) lore.delete(id(entry))
+  }
+  return {...messages.at(-1),context,loreCandidates:[...lore.values()]}
 }

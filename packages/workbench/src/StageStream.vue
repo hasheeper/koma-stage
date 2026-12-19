@@ -30,7 +30,7 @@ const props = defineProps<{
   runningId?: string
   canConfigure:boolean
 }>()
-const emit = defineEmits<{ fork: [id: string]; debug: [id: string,callId?:string]; enter:[zoneId:string, turnId?:string]; detail:[id:string,face:'raw'|'context']; deck:[round:number];retry:[id:string];reroll:[id:string];models:[] }>()
+const emit = defineEmits<{ fork: [id: string]; debug: [id: string,callId?:string]; enter:[zoneId:string, turnId?:string]; detail:[id:string,face:'raw'|'context']; deck:[round:number];retry:[id:string,mode:'retry'|'resume'];reroll:[id:string];models:[] }>()
 const zoneCard = (t:Turn)=>!props.inZone && t.zone ? props.zones.get(t.zone.zoneId) : undefined
 const scroller = shallowRef<HTMLElement>(),
   content = shallowRef<HTMLElement>()
@@ -216,7 +216,7 @@ watch(
                   <AppIcon v-if="t.compact && !inZone" class="reply-wave" name="i-wave"/>
                   <PublicReplyView v-for="(reply,i) in t.outputs.filter(o=>o.scope==='agent')" :key="i" :reply="reply"/>
                   <StageSceneCluster v-if="zoneCard(t)" :zone="zoneCard(t)!" :active="t.zone!.zoneId===activeZoneId" :speakers="vocabulary.speakers"
-                    :busy="busy" :can-configure="canConfigure" @retry="id=>emit('retry',id)" @models="emit('models')"
+                    :busy="busy" :can-configure="canConfigure" @retry="(id,mode)=>emit('retry',id,mode)" @models="emit('models')"
                     @enter="id=>emit('enter',t.zone!.zoneId,id)" @interact="follow=false" @debug="(id,call)=>emit('debug',id,call)"/>
                   <template v-else>
                     <StageWriterPage v-for="page in t.pages" :key="page.toolCallId" :page="page" :speakers="vocabulary.speakers"/>
@@ -236,7 +236,7 @@ watch(
                     <p v-for="(line, i) in t.summary" :key="i">{{ line }}</p>
                   </div>
                   <StageRecoveryActions v-if="t.status==='failed' || t.status==='cancelled'" :turn="t" :busy="busy" :can-configure="canConfigure"
-                    @retry="id=>emit('retry',id)" @models="emit('models')" @debug="id=>emit('debug',id)"/>
+                    @retry="(id,mode)=>emit('retry',id,mode)" @models="emit('models')" @debug="id=>emit('debug',id)"/>
                 </div>
                 <footer v-if="!zoneCard(t) && (t.floor || (t.status==='done' && t.outputs.length))" class="ask-a-acts" aria-label="本轮操作" @pointerover="placeActionTip" @focusin="placeActionTip">
                   <button v-if="t.canReroll" class="icon-action" aria-label="重演本轮" data-tip="重演本轮 · 保留原分支" :disabled="busy" @click="emit('reroll',t.id)"><AppIcon name="i-reset"/></button>

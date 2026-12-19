@@ -88,3 +88,5 @@ export function projectState(nodes: Iterable<StateNode>, query: StateQuery): Sta
   }
   return facts
 }
+
+export {writerQuestion, queryHint, verification, verificationInstruction, type QueryMode} from './writer-query'

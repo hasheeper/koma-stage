@@ -21,6 +21,7 @@ export interface GMTurn {
   calls: GMCall[]
   text?: string
   contextHashes: Record<string,string>
+  directories?: DirectoryBaseline
 }
 export type Line = {
   anchor: string
@@ -78,19 +79,78 @@ export function replay(line:Line, textTools:boolean):ModelMessage[] {
   return messages
 }
 
-function hashes(context:Json) {
-  return Object.fromEntries(Object.entries(context ?? {}).map(([key,value])=>[key, hash(canonical(value))]))
+function object(value:Json):value is Record<string,Json> {
+  return value !== null && typeof value==='object' && !Array.isArray(value)
 }
 
-// Only changed fields enter the suffix. A null clears a field removed by the work.
+// Keep immutable hashes outside model messages. Arrays are atomic, even when empty.
+function hashes(value:Json,path:string[]=[],out:Record<string,string>={}) {
+  const branch=object(value) && path.length<3
+  out[JSON.stringify(path)]=branch ? 'object' : hash(canonical(value))
+  if (branch) for (const [key,child] of Object.entries(value)) hashes(child,[...path,key],out)
+  return out
+}
+
 export function contextDelta(line:Line,context:Json) {
-  const contextHashes = hashes(context)
-  const initial = JSON.parse(line.baseline).context
-  const previous = line.turns.at(-1)?.turn.contextHashes ?? (Array.isArray(initial) ? {} : hashes(initial))
-  const changed = Object.entries(context ?? {}).filter(([key])=>previous[key]!==contextHashes[key])
-  for (const key of Object.keys(previous)) if (!Object.hasOwn(contextHashes,key)) changed.push([key,null])
-  return {contextHashes, context:context && typeof context==='object' && !Array.isArray(context)
-    ? Object.fromEntries(changed) : context}
+  const contextHashes=hashes(context)
+  const initial=JSON.parse(line.baseline).context
+  const previous=line.turns.at(-1)?.turn.contextHashes ?? hashes(initial ?? null)
+  const contextRemoved:string[][]=[]
+  function diff(value:Json,path:string[]):Json|undefined {
+    const key=JSON.stringify(path)
+    if (previous[key]!==contextHashes[key]) return value
+    // A newly frozen anchor predates incremental task fields. Establish changed
+    // top-level groups once before issuing child patches against this baseline.
+    if (!line.turns.length && path.length===1 && initial && canonical(initial[path[0]])!==canonical(value)) return value
+    if (!object(value) || contextHashes[key]!=='object') return
+    const fields=Object.entries(value).flatMap(([name,child])=>{
+      const change=diff(child,[...path,name])
+      return change===undefined ? [] : [[name,change]]
+    })
+    if (fields.length) return Object.fromEntries(fields)
+  }
+  // Old hashes were top-level only. Start a fresh baseline in that case.
+  if (previous['[]']==='object') for (const key of Object.keys(previous)) {
+    if (key in contextHashes) continue
+    const path=JSON.parse(key)
+    if (contextHashes[JSON.stringify(path.slice(0,-1))]==='object') contextRemoved.push(path)
+  }
+  return {contextHashes,context:diff(context,[]) ?? (context===null ? null : {}),contextRemoved}
+}
+
+type DirectoryBaseline={version:1; sets:Record<string,Record<string,string>>}
+type Entry=string | {bookId:string;entryId?:string}
+export function directoryDelta(line:Line|undefined) {
+  const last=line?.turns.at(-1)?.turn.directories
+  const baseline:DirectoryBaseline={version:1,sets:last?.version===1 ? {...last.sets} : {}}
+  const removed:Record<string,Entry[]>={}
+  function send<T extends Entry>(name:string,rows:readonly T[],scope?:string) {
+    const slot=scope ? JSON.stringify([name,scope]) : name
+    const old=baseline.sets[slot]
+    const next:Record<string,string>={}
+    const changed=rows.filter(row=>{
+      const id=JSON.stringify(typeof row==='string' ? row : {bookId:row.bookId,entryId:row.entryId})
+      next[id]=hash(canonical(row))
+      return old?.[id]!==next[id]
+    })
+    baseline.sets[slot]=next
+    if (!old) return changed
+    const gone=Object.keys(old).filter(id=>!(id in next))
+    if (gone.length) removed[name]=gone.map(id=>JSON.parse(id))
+    return changed.length ? changed : undefined
+  }
+  return {baseline,removed,send}
+}
+
+export function projectChange(change:{op:string;payload:{before:Json;after:Json}}) {
+  const {payload,...ref}=change
+  if (change.op==='touch' || change.op==='remove') return ref
+  const {before,after}=payload
+  if (change.op!=='update' || !object(before) || !object(after)) return {...ref,after}
+  const set=Object.fromEntries(Object.entries(after).filter(([key,value])=>
+    !Object.hasOwn(before,key) || canonical(value)!==canonical(before[key])))
+  const unset=Object.keys(before).filter(key=>!Object.hasOwn(after,key))
+  return {...ref,set,...(unset.length && {unset})}
 }
 
 type Source = {
@@ -130,7 +190,7 @@ export function sources<S>(db:DatabaseSync,agent:AgentExtension<S>,head:string,a
     const stateDelta=JSON.parse(String(row.changes))
     const episodes=JSON.parse(String(row.episodes))
     const item:Source={checkpointId:String(row.id)}
-    if (stateDelta.length) item.stateDelta=stateDelta
+    if (stateDelta.length) item.stateDelta=includeGM ? stateDelta : stateDelta.map(projectChange)
     if (episodes.length) item.episodes=episodes
     if (!row.turn || includeGM) {
       const display=JSON.parse(String(row.display))

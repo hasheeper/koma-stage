@@ -3,7 +3,8 @@ import AppIcon from './AppIcon.vue'
 import type { Turn } from './stream'
 
 defineProps<{turn:Turn;busy:boolean;canConfigure:boolean}>()
-const emit=defineEmits<{retry:[id:string];models:[];debug:[id:string]}>()
+const emit=defineEmits<{retry:[id:string,mode:'retry'|'resume'];models:[];debug:[id:string]}>()
+const resumeLabel={gm:'继续推演',writer:'继续生成',repair:'继续修复',delivery:'继续交付'}
 </script>
 
 <template>
@@ -13,7 +14,12 @@ const emit=defineEmits<{retry:[id:string];models:[];debug:[id:string]}>()
       <span>{{turn.status==='cancelled'?'已停止，本轮仍可重试':turn.failureLabel ?? '这轮未能完成'}}</span>
     </p>
     <div class="ask-fail-actions">
-      <button v-if="turn.canRetry" class="retry" type="button" :disabled="busy" @click="emit('retry',turn.id)"><AppIcon name="i-reset"/>重试本轮</button>
+      <button v-if="turn.canRetry && turn.recovery" class="retry" type="button" :disabled="busy" @click="emit('retry',turn.id,'resume')">
+        {{ resumeLabel[turn.recovery.phase] }}
+      </button>
+      <button v-if="turn.canRetry" :class="{retry:!turn.recovery}" type="button" :disabled="busy" @click="emit('retry',turn.id,'retry')">
+        <AppIcon name="i-reset"/>{{ turn.recovery ? '重新执行本轮' : '重试本轮' }}
+      </button>
       <button v-if="canConfigure" type="button" @click="emit('models')">调模型</button>
       <button type="button" @click="emit('debug',turn.id)">审计</button>
     </div>

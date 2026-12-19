@@ -40,6 +40,7 @@ export interface WriterAssembly {
   history:(ModelMessage & {turn?:number})[]
   slots:Partial<Record<'character_and_scene'|'gm_notes', AssemblyItem[]>>
   loreBooks?:LoreBook[]
+  tailLore?:readonly {bookId:string;entryId:string}[]
   format:string
 }
 
@@ -135,6 +136,20 @@ export function compileWriterPreset(assembly:WriterAssembly, protocol?:string) {
   }
   if (!hasHistory) emitHistory('$history','对话历史',false)
 
+  // Keep the original lore provenance on the deck when a turn-local activation moves to Depth 0.
+  if (assembly.tailLore?.length) {
+    const current=entries.findIndex(e=>e.kind==='current')
+    const dynamic:AssemblyEntry[]=[]
+    for (const entry of entries) {
+      if (entry.kind==='tail' || !entry.items) continue
+      const moved=entry.items.filter(item=>assembly.tailLore!.some(ref=>ref.bookId===item.bookId && ref.entryId===item.entryId))
+      if (!moved.length) continue
+      entry.items=entry.items.filter(item=>!moved.includes(item))
+      dynamic.push({...entry,id:entry.id+'/current',kind:'tail',role:'user',effectiveDepth:0,placement:{kind:'user_suffix'},
+        items:moved.map(item=>({...item,role:'user'})),text:moved.map(item=>item.text).join(separator)})
+    }
+    entries.splice(current+1,0,...dynamic)
+  }
   const segments:ModelMessage[]=[]
   let prefixLength=0
   let prefix=true

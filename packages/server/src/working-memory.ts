@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { lensEntry, z, type AgentExtension, type GameTool, type LoreCatalog,
+import { lensEntry, z, type AgentExtension, type ArchiveEpisode, type GameTool, type LoreCatalog,
   type TaskEvent, type ToolOutput, type WriterCall } from '@koma/protocol'
 import {memoryBudget, projectState, type StatePath} from '@koma/protocol/state-vfs'
 import { mergeLens } from '@koma/protocol/zone'
@@ -27,6 +27,20 @@ export function workingMemory<S>(db: DatabaseSync, head: string, agent: AgentExt
     WHERE m.source='scene' AND m.op='add' AND EXISTS (
       SELECT 1 FROM episodes e WHERE e.checkpointId=l.id
     )`).all(head).map(row=>String(row.path)))
+  let archive:ArchiveEpisode[] | undefined
+  function search(state:S,catalog:LoreCatalog,question?:string) {
+    if (!agent.searchMemory) return []
+    // One immutable corpus per accepted head. A scene can own several disjoint episodes.
+    archive ??= db.prepare(`${runPath}
+      SELECT e.episodeId,e.checkpointId,e.title,e.digest,e.summary,e.quote,e.startTurn,e.endTurn,
+        (SELECT json_group_array(DISTINCT path) FROM episode_mutations m
+          WHERE m.checkpointId=l.id AND m.source='scene' AND m.op='add') AS scenePaths,
+        (SELECT json_group_array(DISTINCT path) FROM episode_mutations m
+          WHERE m.checkpointId=l.id AND m.source='episode' AND m.sourceId=e.episodeId) AS paths
+      FROM lineage l JOIN episodes e ON e.checkpointId=l.id ORDER BY l.depth,e.startTurn DESC`)
+      .all(head).map(row=>({...row,scenePaths:JSON.parse(String(row.scenePaths)),paths:JSON.parse(String(row.paths))}) as ArchiveEpisode)
+    return agent.searchMemory(state,event,archive,catalog,question)
+  }
   const nodes = (state: S, call?: WriterCall) => [...agent.stateVfs!(state,event,call)]
   const candidates = (state:S) => nodes(state).filter(n =>
     n.focusable && n.visibility !== 'gm_only' && visibleHook(n.hook)).map(n => n.path)
@@ -88,7 +102,9 @@ export function workingMemory<S>(db: DatabaseSync, head: string, agent: AgentExt
     const suppressed = new Set(lens.filter(x=>x.target==='path' && x.mode==='suppress').map(x=>x.id))
     const paths = nodes(state,call).filter(n => n.tier === 'persistent' && n.touched &&
       visibleHook(n.hook) && !suppressed.has(n.path)).map(n=>n.path)
-    return recallEpisodes(db,head,paths,lens)
+    // Reserve a fixed share in every Writer prefix, even on a miss or a later rewrite.
+    const limits=call && agent.searchMemory ? {episodes:memoryBudget.episodes-2,history:300} : undefined
+    return recallEpisodes(db,head,paths,lens,limits)
   }
   function index(state:S,catalog:LoreCatalog) {
     const memo = nodes(state).find(n=>n.path==='/notes/gm_memo' && n.visibility==='gm_only')?.read[0]?.()
@@ -100,7 +116,7 @@ export function workingMemory<S>(db: DatabaseSync, head: string, agent: AgentExt
     }
   }
   const since = (line:Line) => sources(db,agent,head,line.turns.at(-1)?.id ?? line.anchor,false,!!line.turns.length)
-  return {tools,recall,index,coveredScenePaths,since}
+  return {tools,recall,index,coveredScenePaths,since,search}
 }
 
 export type WorkingMemory<S> = ReturnType<typeof workingMemory<S>>

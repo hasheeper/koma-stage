@@ -6,7 +6,8 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z, type EventKind, type Json } from '@koma/protocol'
-import { estimateTokens } from '@koma/protocol/state-vfs'
+import { streamedWriter } from './writer-stream'
+import { estimateTokens, type QueryMode } from '@koma/protocol/state-vfs'
 import { gmBudget } from './gm-budget'
 import { callTuning, toolTransport } from './settings-contract'
 
@@ -61,6 +62,22 @@ export function credentialFor(b: Binding) {
     ? readFileSync(b.apiKeyFile, 'utf8').trim()
     : process.env[b.apiKeyEnv ?? defaults[b.provider]])
 }
+// Some Chat Completions gateways ignore stream:true and send a full JSON
+// envelope. Adapt that same response for the SDK without replaying the POST.
+async function compatibleFetch(input:RequestInfo | URL,init?:RequestInit) {
+  const result=await fetch(input,{...init,redirect:'error'})
+  if (!result.ok || typeof init?.body!=='string' || !JSON.parse(init.body).stream ||
+      result.headers.get('content-type')?.includes('text/event-stream')) return result
+  const raw=await result.text()
+  if (!raw.trimStart().startsWith('{')) return new Response(raw,{headers:result.headers})
+  const envelope=JSON.parse(raw)
+  if (!Array.isArray(envelope.choices)) return new Response(raw,{headers:result.headers})
+  const choices=envelope.choices.map((choice:{message:unknown;finish_reason:string},index:number)=>({
+    index,delta:choice.message,finish_reason:choice.finish_reason,
+  }))
+  const body='data: '+JSON.stringify({...envelope,choices})+'\n\ndata: [DONE]\n\n'
+  return new Response(body,{headers:{'content-type':'text/event-stream','x-koma-delivery':'complete'}})
+}
 export function modelFor(b: Binding) {
   const options = { apiKey: credentialFor(b), baseURL: b.baseURL,
     fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: 'error' }) }
@@ -74,7 +91,7 @@ export function modelFor(b: Binding) {
     case 'openai-compatible':
       if (!b.baseURL) throw Error('兼容供应商需要 baseURL')
       if (b.endpoint==='responses') return createOpenAI(options).responses(b.model)
-      return createOpenAICompatible({ ...options, baseURL: b.baseURL, name: 'compatible' })(b.model)
+      return createOpenAICompatible({ ...options, fetch:compatibleFetch, baseURL: b.baseURL, name: 'compatible' })(b.model)
   }
 }
 export type Emit = (kind: EventKind, data: Json) => number | void
@@ -112,6 +129,7 @@ export function modelRunner(config: Bindings, resolveModel:ResolveModel = modelF
 function createRunner(config: Bindings, resolveModel:ResolveModel) {
   const unsupported = new Set<string>()
   const toolsWithoutReasoning = new Set<string>()
+  const nonStreaming = new Set<string>()
   return (
     role: Role,
     presetId: string,
@@ -119,6 +137,7 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
     emit: Emit,
     budget: { left: number },
     toolCallId?: string,
+    query?: {mode:QueryMode;prefill:string},
   ) => {
     const primary = role === 'gm' ? config.gm : (config.profiles?.[presetId] ?? config.writer)
     const b = role === 'repair' ? (config.repair ?? primary) : primary
@@ -160,16 +179,15 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
               stepAttempts++
               const providerOptions = disableToolReasoning ? {compatible:{reasoningEffort:'none'}}
                 : !b.reasoningEffort && unsupported.has(key) ? undefined : options
+              const streaming=role==='writer' && query && !nonStreaming.has(key) && !model.provider.startsWith('mock') && model.provider!=='stage-mock'
               emit(
                 'model_start',
-                wire({ ...mark, contextEstimate, attempt: stepAttempts, messages: params.prompt, providerOptions,
+                wire({ ...mark, streaming:!!streaming, contextEstimate, attempt: stepAttempts, messages: params.prompt, providerOptions,
                   toolChoice: params.toolChoice, stopSequences: params.stopSequences }),
               )
               try {
-                reply = await model.doGenerate({
-                  ...params,
-                  providerOptions: providerOptions as typeof params.providerOptions,
-                })
+                const input={...params,providerOptions:providerOptions as typeof params.providerOptions}
+                reply=streaming ? await streamedWriter(model,input,query.mode,query.prefill) : await model.doGenerate(input)
                 signal.throwIfAborted()
                 params.abortSignal?.throwIfAborted()
                 // An upstream may echo its Authorization value in a successful text or tool call.
@@ -195,6 +213,8 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                 const api = APICallError.isInstance(err) ? err : undefined
                 const badOptions = !!api && [400,422].includes(api.statusCode ?? 0)
                 const response = api ? [api.message, api.responseBody].join(' ') : ''
+                const fullOnly=streaming && badOptions && /stream(?:ing)?.{0,60}(?:unsupported|not supported|false|disabled)|does not support streaming/i.test(response)
+                if (fullOnly) nonStreaming.add(key)
                 const needsToolCorrection = hasCompatibleTools && !providerOptions && badOptions &&
                   /function tools with reasoning_effort are not supported/i.test(response) &&
                   /set reasoning_effort to ['"]none['"]/i.test(response)
@@ -221,7 +241,7 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                   limited ||
                   !budget.left ||
                   stepAttempts >= 3 ||
-                  (!needsToolCorrection && !downgrade && !api?.isRetryable)
+                  (!fullOnly && !needsToolCorrection && !downgrade && !api?.isRetryable)
                 )
                   throw error
                 if (needsToolCorrection) disableToolReasoning = true

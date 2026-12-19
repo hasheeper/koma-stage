@@ -7,6 +7,7 @@ import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { manifest, type KomaApp } from '@koma/protocol'
 import { hash } from './database'
+import {packageRevisions} from './recovery'
 export async function inside(root: string, path: string) {
   const actual = await realpath(resolve(root, path))
   const rel = relative(await realpath(root), actual)
@@ -47,6 +48,7 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
     ...extension,
     readLoreCatalog:()=>readLoreBooks(loreRoot,auxiliaryRoot),
   }
+  packageRevisions.set(loaded,hash(JSON.stringify([info.entries.server,info.entries.shared])))
   // Pre-0.5.15 packages explicitly reserved this internal mutation.
   if (loaded.agent?.sceneLens && !loaded.agent.prepareLens && loaded.internalActions?.includes('curateSceneContext'))
     loaded.agent = {...loaded.agent,prepareLens:prepared=>({action:'curateSceneContext',payload:null,prepared})}

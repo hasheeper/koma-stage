@@ -8,10 +8,12 @@ import {
   type ExecutionEvent,
   type Receipt,
   type PlayerMessage,
+  type RecoveryPoint,
 } from '@koma/protocol'
 import { canonical, hash, transaction } from './database'
+import {AgentRecovery, checkProgress, type Progress} from './recovery'
 
-export type Ticket = { command: Command; executionId: string; player?: PlayerMessage }
+export type Ticket = { command: Command; executionId: string; attempt:number; followup?:Command['recovery']; player?: PlayerMessage }
 type Scope = Pick<Command, 'sessionId' | 'branchId' | 'mountId' | 'mountEpoch' | 'clientRequestId'>
 export class Journal {
   readonly observers = new Set<(event: ExecutionEvent) => void>()
@@ -29,10 +31,40 @@ export class Journal {
       const scope = { ...last, ...row } as unknown as Scope
       const event = transaction(db, () => {
         db.prepare("UPDATE executions SET status='cancelled' WHERE id=?").run(row.id)
-        return this.append(scope, String(row.id), 'cancelled', { reason: 'server_restart' })
+        const recovery=this.recovery(String(row.id))
+        return this.append(scope, String(row.id), 'cancelled', { reason: 'server_restart', ...(recovery && {recovery}) })
       })
       this.publish(event)
     }
+  }
+  recovery(executionId:string):RecoveryPoint | undefined {
+    const row=this.db.prepare(`SELECT r.attempt,e.clientRequestId,json_extract(r.progress,'$.phase') phase
+      FROM execution_recovery r JOIN executions e ON r.executionId=e.id WHERE r.executionId=?`).get(executionId)
+    if (row) return {executionId,clientRequestId:String(row.clientRequestId),attempt:Number(row.attempt),phase:row.phase as RecoveryPoint['phase']}
+  }
+  progress(ticket:Ticket):Progress | undefined {
+    const row=this.db.prepare('SELECT progress FROM execution_recovery WHERE executionId=? AND attempt=?')
+      .get(ticket.executionId,ticket.attempt)
+    return row && JSON.parse(String(row.progress))
+  }
+  recorder(ticket:Ticket,point:Progress) {
+    const {executionId,attempt}=ticket
+    return new AgentRecovery(point,(kind,data,update)=>{
+      const event=transaction(this.db,()=>{
+        const event=this.append(ticket.command,executionId,kind,data)
+        update(event.seq)
+        this.db.prepare('INSERT OR REPLACE INTO execution_recovery VALUES(?,?,?)')
+          .run(executionId,attempt,JSON.stringify(point))
+        return event
+      })
+      this.publish(event)
+      return event.seq
+    },(seq,kind)=>{
+      const row=this.db.prepare('SELECT data FROM execution_events WHERE executionId=? AND seq=? AND kind=?')
+        .get(executionId,seq,kind)
+      checkProgress(row)
+      return JSON.parse(String(row.data))
+    })
   }
   append(scope: Scope, executionId: string, kind: EventKind, data: Json): ExecutionEvent {
     const at = Date.now()
@@ -86,18 +118,29 @@ export class Journal {
           .run(id, c.sessionId, c.branchId, c.clientRequestId, fp)
       const first = prev && this.db.prepare('SELECT data FROM execution_events WHERE executionId=? AND seq=1').get(id)
       const player = first ? JSON.parse(String(first.data)).player : describePlayer?.()
-      return this.append(c, id, 'running', {
+      const event=this.append(c, id, 'running', {
         player: player ?? null,
+        ...(c.recovery && {recovery:c.recovery}),
         ...(settlementFor && {settlementFor}),
         action: c.action,
         payload: c.payload,
         expectedCheckpointId: c.expectedCheckpointId,
         ...(modelSettings && {modelSettings}),
       })
+      if (c.recovery?.mode==='resume') {
+        const updated=this.db.prepare('UPDATE execution_recovery SET attempt=? WHERE executionId=? AND attempt=?')
+          .run(event.seq,id,c.recovery.attempt)
+        if (updated.changes!==1) return reject('REQUEST_CONFLICT')
+      } else {
+        if (prev) this.db.prepare('DELETE FROM execution_recovery WHERE executionId=?').run(id)
+        if (c.recovery) this.db.prepare('DELETE FROM execution_recovery WHERE executionId=? AND attempt=?')
+          .run(c.recovery.executionId,c.recovery.attempt)
+      }
+      return event
     })
     if ('replayed' in result) return result
     this.publish(result)
-    return { command: c, executionId: result.executionId, player: (result.data as {player?: PlayerMessage}).player }
+    return { command: c, executionId: result.executionId, attempt:result.seq, player: (result.data as {player?: PlayerMessage}).player }
   }
   event(t: Ticket, kind: EventKind, data: Json) {
     const event = this.append(t.command, t.executionId, kind, data)
@@ -105,6 +148,11 @@ export class Journal {
     return event.seq
   }
   finish(t: Ticket, kind: 'done' | 'failed' | 'cancelled', data: Json, receipt?: Receipt) {
+    if (kind==='done') this.db.prepare('DELETE FROM execution_recovery WHERE executionId=?').run(t.executionId)
+    else {
+      const recovery=this.recovery(t.executionId)
+      if (recovery && data && typeof data==='object' && !Array.isArray(data)) data={...data,recovery}
+    }
     this.db
       .prepare("UPDATE executions SET status=?,receipt=? WHERE id=? AND status='running'")
       .run(kind, JSON.stringify(receipt ?? null), t.executionId)

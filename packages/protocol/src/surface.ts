@@ -10,6 +10,8 @@ import {
   type Json,
   type Snapshot,
   type Receipt,
+  type RecoveryPoint,
+  type Command,
   type SurfaceActivity,
   type failure,
 } from './index'
@@ -203,16 +205,25 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
     }
   }
   function prepareCommand(action: string, payload: Json = {}) {
-    let id = crypto.randomUUID()
+    let id: string = crypto.randomUUID()
+    let recovery: Command['recovery']
     const epoch = localEpoch
     const envelope = {
       type: 'command', ...scope(), clientRequestId: id,
       expectedCheckpointId: snapshot.checkpointId, action, payload,
     }
     const timeout = options.timeoutMs?.(action) ?? 30_000
-    return (signal?: AbortSignal, fresh=false, onActivity?: ActivityListener): Promise<Receipt> => {
+    return (signal?: AbortSignal, fresh:boolean | (RecoveryPoint & {mode:'resume'|'retry'})=false, onActivity?: ActivityListener): Promise<Receipt> => {
       if (disposed || epoch !== localEpoch) return Promise.reject(new DOMException(messages.switched ?? '已切换挂载', 'AbortError'))
-      if (fresh) id=crypto.randomUUID()
+      if (fresh) {
+        // A later local continuation can reuse the drawer's execution and logical request.
+        if (typeof fresh==='object' && recentRetry?.executionId===fresh.executionId && !recentRetry.complete)
+          recentRetry=undefined
+        recovery = typeof fresh === 'object'
+          ? {executionId:fresh.executionId,attempt:fresh.attempt,mode:fresh.mode} : undefined
+        id = typeof fresh === 'object' && fresh.mode==='resume' && !fresh.clientRequestId.startsWith('background/')
+          ? fresh.clientRequestId : crypto.randomUUID()
+      }
       const requestId=id
       const deadline = AbortSignal.timeout(timeout)
       const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline
@@ -238,7 +249,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
             reject(e)
           },
         })
-        port.postMessage({...envelope,clientRequestId:requestId})
+        port.postMessage({...envelope,clientRequestId:requestId,recovery})
       })
     }
   }

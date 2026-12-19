@@ -1,6 +1,6 @@
 {
   "name": "@koma/protocol",
-  "version": "0.5.16",
+  "version": "0.5.18",
   "type": "module",
   "exports": {
     "./state-vfs": {

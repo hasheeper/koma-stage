@@ -118,7 +118,15 @@ export const init = snapshot.extend({
   resourceRoot: id,
   capabilities,
 })
+export const recoveryPoint = z.object({
+  executionId: id,
+  clientRequestId: id,
+  attempt: z.int().positive(),
+  phase: z.enum(['gm','writer','repair','delivery']),
+})
+export type RecoveryPoint = z.infer<typeof recoveryPoint>
 export const command = identity.extend({
+  recovery: recoveryPoint.pick({executionId:true,attempt:true}).extend({mode:z.enum(['resume','retry'])}).optional(),
   clientRequestId: id,
   expectedCheckpointId: id,
   action: id,
@@ -173,7 +181,7 @@ export const errorCode = z.enum([
   'CANCELLED',
   'UNAVAILABLE',
 ])
-export const failure = z.object({ code: errorCode, retryable: z.boolean(), checkpointId: id.optional(), executionId: id.optional() })
+export const failure = z.object({ recovery: recoveryPoint.optional(), code: errorCode, retryable: z.boolean(), checkpointId: id.optional(), executionId: id.optional() })
 const surfaceRetry = identity.extend({
   type: z.literal('ui.surface.retry'), executionId: id, requestId: id, action: id,
   phase: z.enum(['start','end']), outcome: z.object({receipt:receipt.optional(),error:failure.optional()}).optional(),
@@ -274,7 +282,30 @@ export interface GameTool<S> {
   taskSchema?(state: S): z.ZodObject | undefined
   execute(state: S, input: Record<string, unknown>, event: TaskEvent, catalog?:LoreCatalog): ToolOutput
 }
+/** Reachable sources only. Work-local replay paths come from this very scene commit. */
+export type ArchiveEpisode = EpisodeMemory & {
+  checkpointId:string
+  title:string
+  summary:string
+  startTurn:number
+  endTurn:number
+  scenePaths:string[]
+  paths:string[]
+}
+export type MemoryEvidence = {
+  id:string
+  episodeId?:string
+  checkpointId?:string
+  path?:string
+  startTurn?:number
+  endTurn?:number
+  reasons:string[]
+  text:string
+  blurred?:boolean
+}
 export interface WriterPreset extends WriterAssembly {
+  /** Opt-in alternative to normal delivery, never a Writer tool. */
+  askGM?:'direct'|'planning'
   memoryUsage?: {directory:number; scene:number; history:number}
   /** Authored response for an explicitly launched network-free demo. */
   demoRaw?: string
@@ -291,6 +322,8 @@ export interface AgentExtension<S> {
   projectAnchor?(state: S, catalog: LoreCatalog): Json
   /** Project only the performed material, excluding unchosen suggestions. */
   projectPerformance?(value: Json): Json
+  projectReceipt?(name:string, value:Json): Json
+  searchMemory?(state:S, event:TaskEvent, archive:readonly ArchiveEpisode[], catalog:LoreCatalog, question?:string): MemoryEvidence[]
   projectContext(state: S, event: TaskEvent, catalog?: LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>, incremental?: boolean): Json
   projectWriter(state: S, event: TaskEvent, call: WriterCall, catalog?:LoreCatalog, recent?: readonly EpisodeMemory[], coveredScenePaths?: ReadonlySet<string>): WriterPreset
   displayReading?(presetId: string, value: Json): ReadingBlock[]

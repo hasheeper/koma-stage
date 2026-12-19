@@ -188,6 +188,7 @@ flowchart LR
 | `branch_public_reads` | 分支维度已发布的只读 Agent 答复（`scope: 'agent'`） | 随分支谱系继承，只读答复不推进游戏 head。 |
 | `summaries` | 覆盖终点 `coveredThroughCheckpointId`、`perspectiveScope`、摘要版本与内容 | 可独立重试，沿本支谱系继承可达终点；消费粒度与分事件平权。 |
 | `episodes` 与 `episode_mutations` | 分幕、首末楼层、GM 来源、路径与变更 | 同一谱系的连续真实轮次覆盖全场，确认和提交两方齐备时原子发布。 |
+| `execution_recovery` | 未提交的工具变更、状态校验值、原稿与模型回复事件序号 | 0.5.17 起按执行与尝试保存。继续沿用原请求 ID，通过后与回执同事务消费。重新执行会废弃旧断点，审计保留。 |
 | `gm_turns`、`gm_joins` 与 `gm_anchors` | 已执行的 GM 对话、汇合记录与压缩锚点 | 以检查点限定可见范围，支持回放和分叉。 |
 | `save_slots` | 版本化手动槽 | 大厅与游戏内存档共用，读取历史检查点时创建分支。 |
 

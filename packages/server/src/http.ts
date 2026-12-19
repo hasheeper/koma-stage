@@ -27,7 +27,7 @@ export type { StateReference } from './state-references'
 export type RunInspection = ReturnType<Ledger<unknown>['inspectRun']>
 export type StateInspection = ReturnType<Ledger<unknown>['inspectState']>
 export type EpisodeTurns = ReturnType<Ledger<unknown>['inspectTurns']>
-const replayBody = identity.extend({expectedCheckpointId:z.string(),clientRequestId:z.uuid(),operation:z.enum(['retry','reroll'])})
+const replayBody = identity.extend({expectedCheckpointId:z.string(),clientRequestId:z.uuid(),operation:z.enum(['resume','retry','reroll']),attempt:z.int().positive().optional()})
 export function settingsApi(center?:import('./model-settings').ModelSettings) {
   function settings() {
     if (!center) throw new SettingsError('此服务没有启用宿主模型编辑',404)
@@ -89,7 +89,7 @@ export function api<S>(
     const code =
       err instanceof Rejected ? err.code : err instanceof z.ZodError ? 'INVALID_ACTION' : 'UNAVAILABLE'
     return c.json(
-      { code, ...(err instanceof Rejected && err.executionId && {executionId:err.executionId}), retryable: ['HEAD_STALE', 'UNAVAILABLE'].includes(code) },
+      { code, ...(err instanceof Rejected && err.executionId && {executionId:err.executionId,recovery:ledger.journal.recovery(err.executionId)}), retryable: ['HEAD_STALE', 'UNAVAILABLE'].includes(code) },
       code === 'UNAVAILABLE' ? 500 : 409,
     )
   })
@@ -245,7 +245,7 @@ export function api<S>(
           if (scope.sessionId !== sessionId) return
           void stream.writeSSE({event:'background-error',data:JSON.stringify({
             ...identity.parse(scope), type:'error', clientRequestId:'background/'+decisionId,
-            error:{code:'UNAVAILABLE',retryable:true,executionId},
+            error:{code:'UNAVAILABLE',retryable:true,executionId,recovery:executionId && ledger.journal.recovery(executionId)},
           })}).catch(finish)
         }
         const unsubscribePending = ledger.onPendingFailure(pendingFailed)

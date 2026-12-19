@@ -128,6 +128,9 @@ export function database(path: string) {
     CREATE TABLE IF NOT EXISTS branch_public_reads (
       branchId TEXT NOT NULL REFERENCES branches(id),executionId TEXT NOT NULL REFERENCES executions(id),
       PRIMARY KEY(branchId,executionId));
+    CREATE TABLE IF NOT EXISTS execution_recovery (
+      executionId TEXT PRIMARY KEY REFERENCES executions(id), attempt INTEGER NOT NULL,
+      progress TEXT NOT NULL CHECK(json_valid(progress))) STRICT;
     CREATE TABLE IF NOT EXISTS gm_turns (
       checkpointId TEXT PRIMARY KEY REFERENCES checkpoints(id), turn TEXT NOT NULL CHECK(json_valid(turn))) STRICT;
     CREATE TABLE IF NOT EXISTS gm_joins (
