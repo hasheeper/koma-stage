@@ -22,8 +22,8 @@ function command(ledger:Ledger<unknown>,action:string,payload:Json={}) {
 it('settles ten tides exactly once from slice 32 to summary, including both late office visits',async()=>{
   const {extension,info,samples}=await loadApp(root)
   const E=await runtime('engine-v3')
-  const {decayBudget}=await runtime('decay-v3')
-  const {ROOMS}=await runtime('state')
+  const {decayBudget,startTides}=await runtime('decay-v3')
+  const {ROOMS,ROOM_NAMES}=await runtime('state')
   let game=E.startNewRun()
   while(game.run.slice<32) {
     const scene=E.playScene(E.commitAction(game,{kind:'room',room:'pool'}))
@@ -50,9 +50,11 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
       if(room==='office') expect([before.run.vitals.hyd,read().run.vitals.hyd]).toEqual(slice===34?[70,47]:[47,29])
       await issue('openScene')
       if(slice>=33) {
-        expect(read().run.turn.script.id).toMatch(/^wane-/)
-        expect(current().view).toMatchObject({hud:{scene:{target:room,where:'观察窗',location:{kind:'window'}}}})
-        budgets.push(decayBudget(slice))
+        expect(read().run.turn.script.id).toBe(room+'-'+slice)
+        const location=room==='pool'?{kind:'window'}:{kind:'room',room}
+        expect(current().view).toMatchObject({hud:{scene:{target:room,where:ROOM_NAMES[room],location}}})
+        if(slice===33) expect(before.run.tides).toEqual(startTides(before.run.web))
+        budgets.push(decayBudget(slice,before.run.tides))
       }
       if(slice===42) await issue('respondScene',{pick:{kind:'lookback'}})
       const close=await issue('respondScene',{pick:{kind:'close'}})
@@ -62,7 +64,9 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
       const settled=read().run
       expect(settled.snapshots.length).toBe(before.run.snapshots.length+1)
       if(slice>=33) {
-        expect(settled.lastDecay.slice).toBe(slice)
+        expect(settled.lastDecay).toEqual(E.previewNextDecay(before))
+        expect(settled.lastDecay.extinguishedNodeIds.length).toBeLessThanOrEqual(3)
+        expect(current().view).toMatchObject({chamber:{lastDecay:settled.lastDecay},hud:{lastDecay:settled.lastDecay}})
         broken.push(...settled.lastDecay.brokenEdgeIds)
         lost.push(...settled.lastDecay.extinguishedNodeIds)
       }
@@ -74,7 +78,7 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
       const hud=E.readGame(read())
       expect(current().view).toMatchObject({hud:{decay:hud.decay}})
     }
-    expect(budgets).toEqual([5,7,9,11,13,16,20,25,30,36])
+    expect(budgets).toEqual([5,5,6,8,9,9,10,10,9,7])
     expect(broken.length).toBeGreaterThan(0)
     expect(lost.length).toBeGreaterThan(0)
     for (const id of lost) expect(ledger.blame('local','/graph/nodes/'+id).at(-1))

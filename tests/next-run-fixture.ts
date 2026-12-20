@@ -39,8 +39,8 @@ export async function nextRunFixture() {
     const {event,context}=currentTask(args)
     const ask=(toolName:string,input:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(input)}])
     if(event.action==='finishSceneSeason') {
-      // Create a sealable mind through the final season's ordinary growth tools.
-      if(context.本季.增量.切面!==42 || context.本季.摇篮.length) return ask('advance_season',{})
+      // Mature the first run's mind while promotion is open, then protect it through the tides.
+      if(context.本季.增量.切面!==32 || context.本季.摇篮.length) return ask('advance_season',{})
       return ask('advance_season',{
         satellites:[{host:'water',name:'回声',p:0,k:0,m:15}],
         promote:[{satellite:{name:'回声',host:'water'},p:0,k:0,m:40}],
@@ -85,6 +85,12 @@ export async function nextRunFixture() {
     assert.equal(before.phase,'brief')
     assert.equal(before.slice,slice)
     const first=before.runIndex===1
+    if(first && slice>=33) {
+      const {hud}=view().view as {hud:{nodes:{id:string,name:string}[],decay:{hitNodeIds:string[]}}}
+      const echo=hud.nodes.find(node=>node.name==='回声')
+      assert.ok(echo)
+      if(hud.decay.hitNodeIds.includes(echo.id)) await issue('lingerReview',{nodeId:echo.id})
+    }
     if(first && slice===9) await issue('selectAir',{air:'tide'})
     if(first && slice===11) await issue('selectAir',{air:'still'})
     if(first && slice===5) {

@@ -15,7 +15,7 @@ export function writerMemory(preset:WriterPreset,candidates:MemoryEvidence[],not
     left-=cost
   }
   if (note || selected.length) {
-    const header=note ? '查证结果 · '+note+' 本轮直接交付正文。' : '此刻勾起的旧事（资料）'
+    const header=note ? '查证结果 · '+note+' 本轮直接交付正文。' : '与此刻相连的旧事（备查）'
     add('memory-evidence','本轮旧事',[header,...selected.map(s=>s.text)].join('\n\n'))
   }
   const sequence=[...preset.preset.sequence]
