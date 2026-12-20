@@ -10,17 +10,19 @@ import {presetHeader} from './preset-tree'
 import type {Vocabulary} from './stream'
 import StageLoreBooks from './StageLoreBooks.vue'
 import StagePromptRow from './StagePromptRow.vue'
-import { writerMessages } from './writer-evidence'
+import {useDetail} from './reader'
 import { deckRows, type DeckPart } from './stage-deck'
 
 const props = defineProps<{current:Snapshot; zones:Map<string,SceneZone>; zone?:SceneZone; presets:Vocabulary['presets']; initialRound?:number; notes?:boolean}>()
 const emit=defineEmits<{debug:[turnId:string,callId:string]}>()
 const rounds = computed(()=>(props.zone?.turns ?? []).flatMap(turn=>{
-  const pages=turn.pages.filter(p=>p.entries || p.deck || writerMessages(turn,p,'writer').length)
+  const pages=turn.pages
   return turn.zone && pages.length ? [{number:turn.zone.zoneTurn,turn,pages}] : []
 }))
 const picked=ref(props.initialRound)
 const round=computed(()=>rounds.value.find(r=>r.number===picked.value) ?? rounds.value.at(-1))
+const detail=useDetail()
+watch(()=>round.value?.turn.id,id=>{if (id) void detail(id)},{immediate:true})
 const pageIndex=ref(0)
 const page=computed(()=>round.value?.pages[pageIndex.value])
 const header=computed(()=>round.value && page.value && presetHeader(round.value.turn,page.value,props.presets))
@@ -64,11 +66,10 @@ defineExpose({back})
 watch([()=>round.value?.number, pageIndex, part],()=>{
   openIds.value=new Set()
 }, {flush:'sync'})
-watch(()=>page.value?.toolCallId,(_,old)=>{
-  if (old===undefined && props.notes && part.value==='injections') {
-    const first=entries.value.find(e=>e.dot==='new')
-    if (first) openIds.value.add(first.id)
-  }
+// A light page already has the call ID. Its notes arrive with the requested detail.
+watch(()=>entries.value.find(e=>e.dot==='new')?.id,id=>{
+  if (id && props.notes && part.value==='injections' && round.value?.number===props.initialRound)
+    openIds.value.add(id)
 }, {immediate:true})
 function move(delta:number) {
   if (!round.value) return

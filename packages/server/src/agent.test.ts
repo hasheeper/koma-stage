@@ -461,15 +461,19 @@ it('Writer 抛错前 SQLite 与 SSE 已可见查星结果，失败栈可重读�
     expect(await res.json()).toMatchObject({ code: 'UNAVAILABLE', executionId: row.id })
     await readUntil('failed')
     const events = f.ledger.journal.events(String(row.id))
-    expect(live).toEqual(events)
+    expect(live.map(e=>e.kind)).toContain('running')
+    expect(live.at(-1)?.kind).toBe('failed')
+    expect(JSON.stringify(live)).not.toMatch(/writer_request|returnedText|loreBooks|modelSettings|messages|stack/)
     expect(events[0].data).toMatchObject({player:{text:sentence,playerOrigin:{method:'free_text',channel:{id:'scene'}}}})
     expect(events.at(-1)?.data).toMatchObject({ error: { message: fault.message, stack: fault.stack } })
     const request=events.find(e=>e.kind==='writer_request')!
     expect(request.data).toHaveProperty('loreBooks')
     expect(JSON.stringify(request.data)).not.toContain('诺瓦外海有一片')
     expect(events.map((e) => e.kind)).toContain('tool_error')
-    const audit = await (await f.host.request('/api/executions')).json()
-    expect(audit[0]).toMatchObject({ id: row.id, status: 'failed', events })
+    const audit = await (await f.host.request('/api/executions/'+row.id+'/detail',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(f.cmd),
+    })).json()
+    expect(audit.events).toEqual(events)
     expect(f.reader.prepare('SELECT status FROM executions WHERE id=?').get(row.id)?.status).toBe(
       'failed',
     )

@@ -7,7 +7,7 @@ import { runAgent, reduceMutation, type Staged } from './agent'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import {
-  sameMount, sceneFacts, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
+  identity, sameMount, sceneFacts, zoneRef, writerPage, executionEvent, type WriterPage, type ExecutionEvent,
   playerOrigin, playerMessage, publicReply, wireJson,
   recap as recapSchema, recapEpisode, type Recap,
   type PublicReply, type TaskEvent,
@@ -28,6 +28,7 @@ import { workingMemory } from './working-memory'
 import {checkProgress, packageRevisions, progressHash, RecoveryMismatch, startProgress} from './recovery'
 import { blame, inspectMemories, publishChanges, readEpisode, recentEpisodes, recapChanges, runPath, sceneChanges } from './causality'
 import {commitFacts, historicalFacts, settlementKey, validatePolicies} from './scene-facts'
+import { floorQuery, looseExecutions, progressLog, readingRows, type Selection } from './reading'
 import { stateReferences } from './state-references'
 const floorDisplay = z.object({
   zone: zoneRef.optional(),
@@ -427,8 +428,12 @@ export class Ledger<S> {
   private inCurrentRun(head: string, checkpointId: string) {
     return !!this.statement(`${runPath} SELECT 1 FROM lineage WHERE id=?`).get(head,checkpointId)
   }
-  private canRestore(checkpointId:string) {
-    try { this.readCheckpoint(checkpointId); return true } catch { return false }
+  readReplay(scope: Identity, checkpointId:string, id:string) {
+    const current=this.current(scope)
+    if (checkpointId!==current.checkpointId) return reject('HEAD_STALE')
+    const replay=this.extension.projectReplay?.(this.readCheckpoint(checkpointId),id)
+    if (replay==null) return reject('INVALID_ACTION')
+    return wire(replay)
   }
   cancel(scope: Identity, executionId:string) {
     this.current(scope)
@@ -551,41 +556,93 @@ export class Ledger<S> {
           ELSE json_extract(e.receipt,'$.facts.settlement.decisionId') END=?
       LIMIT 1`).get(head,sessionId,join.confirm,decisionId)
   }
-  history(sessionId: string) {
-    const session = this.session(sessionId)
-    const get = this.statement(
-      `SELECT f.id,f.action,f.input,f.presentation,e.receipt,e.evidence FROM floors f JOIN executions e ON e.id=f.executionId WHERE f.checkpointId=?`,
-    )
+  private readingHead(scope:Identity, previous?:string) {
+    const current=this.current(scope)
+    let head=current.checkpointId
+    // Only earlier run ends on this branch can be selected as an archive.
+    while (previous && head!==previous) {
+      const older=this.statement(`SELECT start.parent FROM checkpoints point JOIN checkpoints start
+        ON start.id=point.runStart WHERE point.id=?`).get(head)?.parent
+      if (!older) return reject('INVALID_ACTION')
+      head=String(older)
+    }
+    return head
+  }
+
+  reading(scope:Identity, selection:{previous?:string;zoneId?:string;floorIds?:string[]}) {
+    const head=this.readingHead(scope,selection.previous)
+    const {zoneId,floorIds}=selection
+    const floors=this.history(scope.sessionId,{head,zoneId,floorIds,light:true,archived:!!selection.previous})
+    const path=this.statement(`${runPath} SELECT id,parent FROM lineage ORDER BY depth`).all(head)
+    const previous=path.at(-1)?.parent
+    const loose=floorIds ? [] : looseExecutions(this.db,scope.sessionId,scope.branchId,head)
+    return {
+      head, previous:previous ? String(previous) : undefined,
+      checkpoints:floorIds || zoneId ? undefined : path.map(p=>String(p.id)),
+      records:progressLog(this.db,loose.map(r=>String(r.id))),
+      rows:readingRows(this.db,scope.branchId,floors,!!zoneId),
+    }
+  }
+
+  // Only user command data is needed to join a simultaneous retry from the game.
+  retryInput(scope:Identity,executionId:string) {
+    const head=this.current(scope).checkpointId
+    const row=this.statement(`${runPath} SELECT json_extract(v.data,'$.action') action,v.data->'$.payload' payload,
+      json_extract(v.data,'$.rerollFrom') rerollFrom FROM executions e JOIN execution_events v ON e.id=v.executionId
+      WHERE e.id=? AND e.sessionId=? AND e.branchId=? AND e.status IN ('failed','cancelled') AND v.seq=1
+        AND json_extract(v.data,'$.expectedCheckpointId') IN (SELECT id FROM lineage)`)
+      .get(head,executionId,scope.sessionId,scope.branchId)
+    if (!row) return reject('INVALID_ACTION')
+    return {action:String(row.action),payload:JSON.parse(String(row.payload)) as Json,
+      rerollFrom:row.rerollFrom ? String(row.rerollFrom) : undefined}
+  }
+
+  executionDetail(scope:Identity, executionId:string, previous?:string) {
+    const head=this.readingHead(scope,previous)
+    const floor=this.history(scope.sessionId,{head,executionId,archived:!!previous})[0]
+    if (!floor && !looseExecutions(this.db,scope.sessionId,scope.branchId,head,executionId).length)
+      return reject('INVALID_ACTION')
+    const events=floor ? executionEvent.array().parse(floor.evidence) : this.journal.events(executionId)
+    // Never send the same execution log twice.
+    return {events,floor:floor && {...floor,evidence:[] as Json}}
+  }
+
+  history(sessionId: string, selection?:Selection) {
+    const head=selection?.head ?? this.session(sessionId).checkpointId
+    const light=selection?.light
+    const get=this.statement(floorQuery(selection))
+    const params=[
+      ...(selection?.executionId ? [selection.executionId] : selection?.zoneId ? [selection.zoneId] : []),
+      ...(selection?.floorIds ? [JSON.stringify(selection.floorIds)] : []),
+    ]
     const join=this.extension.settlement
     const updates=new Map<string,unknown>()
-    const changes=recapChanges(this.db,session.checkpointId)
+    const changes=selection?.zoneId ? undefined : recapChanges(this.db,head,selection?.floorIds)
     const legacyJoins=new Map<string,{quote:string;changes:string[]}>()
     // Only receipts on this head's immutable path may complete an inherited GM floor.
     if(join) {
-      const rows=this.statement(`WITH RECURSIVE path(id) AS (SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
+      const rows=this.statement(`${runPath}
         SELECT CASE WHEN json_type(e.receipt,'$.facts') IS NULL
           THEN coalesce(json_extract(e.receipt,'$.result.recap'),json_extract(e.receipt,'$.result.sceneRecap'))
           ELSE json_extract(e.receipt,'$.facts.recap') END recap,
           CASE WHEN json_type(e.receipt,'$.facts') IS NULL THEN json_extract(e.receipt,'$.result.settlementFloorId')
           ELSE json_extract(e.receipt,'$.facts.settlement.sourceFloorId') END target
         FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
-        JOIN path ON path.id=json_extract(e.receipt,'$.checkpointId')
+        JOIN lineage ON lineage.id=json_extract(e.receipt,'$.checkpointId')
         WHERE e.sessionId=? AND e.status='done' AND json_extract(v.data,'$.action')=?
-          AND target IS NOT NULL`).all(session.checkpointId,sessionId,join.confirm)
+          AND target IS NOT NULL`).all(head,sessionId,join.confirm)
       for (const row of rows) updates.set(String(row.target),JSON.parse(String(row.recap ?? 'null')))
     }
-    const path=this.lineage(session.checkpointId)
-    const visible=new Set(path.map(c=>c.id))
-    return path.flatMap((p) => {
-      const row = get.get(p.id)
-      if (!row) return []
+    const visible=light ? undefined : new Set(this.statement(`${runPath} SELECT id FROM lineage`).all(head).map(c=>c.id))
+    return get.all(head,...params).flatMap(row => {
       const action = String(row.action)
       const input: Json = JSON.parse(String(row.input))
       const stored = z.object({ facts:sceneFacts.optional(), display: floorDisplay, result: wireJson, turns: wireJson.array().optional() })
-        .parse(JSON.parse(String(row.presentation)))
+        .parse({...JSON.parse(String(row.presentation)),...(row.facts && {facts:JSON.parse(String(row.facts))})})
       const result=stored.result && typeof stored.result==='object' && !Array.isArray(stored.result) ? stored.result : {}
       const receipt = receiptSchema.parse(JSON.parse(String(row.receipt)))
-      const legacy = stored.facts ? undefined : historicalFacts(input,result,stored.turns,receipt.clientRequestId)
+      const legacy = stored.facts ? undefined : historicalFacts(input,result,
+        row.lastMode==='close' ? [{mode:'close'}] : stored.turns,receipt.clientRequestId)
       const decision = stored.facts?.settlement?.decisionId ?? legacy?.decision
       const closes = stored.facts?.closes ?? legacy?.closes
       if (stored.facts) {
@@ -611,16 +668,22 @@ export class Ledger<S> {
         ) : undefined
       if (isSettlement) legacyJoins.delete(decision!)
       // An old option index addresses choices in the input checkpoint, never today's scene.
-      if (legacy && !stored.display.playerOrigin && p.parent) {
-        const player = this.describe(String(p.parent), {action, payload: input, clientRequestId: receipt.clientRequestId})
+      if (!light && legacy && !stored.display.playerOrigin && row.parent) {
+        const player = this.describe(String(row.parent), {action, payload: input, clientRequestId: receipt.clientRequestId})
         if (player) Object.assign(stored.display, {playerOrigin: player.playerOrigin, text: player.text})
       }
       const outputs: PublicReply[] = []
       const pages: WriterPage[] = []
-      const evidence: Json = row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId)
-        .filter(event=>event.kind!=='compaction' || visible.has(String(record(event.data)?.coveredThroughCheckpointId))))
-      const recapSource = recap && recapTool ? recapEvidence(evidence,recapTool) : undefined
-      const appliedChanges = recap && changes.get(String(row.id))
+      const evidence: Json = light ? [] : row.evidence ? JSON.parse(String(row.evidence)) : wire(this.journal.events(receipt.executionId)
+        .filter(event=>event.kind!=='compaction' || visible?.has(String(record(event.data)?.coveredThroughCheckpointId))))
+      const recapSource = !light && recap && recapTool ? recapEvidence(evidence,recapTool) : undefined
+      const hasRecapSource=light && recap && recapTool && this.statement(`SELECT 1 FROM execution_events done
+        WHERE done.executionId=? AND done.kind='tool_result' AND done.data->>'name'=?
+          AND done.seq>(SELECT max(seq) FROM execution_events WHERE executionId=done.executionId AND kind='running')
+          AND EXISTS (SELECT 1 FROM execution_events call WHERE call.executionId=done.executionId
+            AND call.kind='tool_call' AND call.data->>'toolCallId'=done.data->>'toolCallId'
+            AND json_type(call.data,'$.input') IS NOT NULL) LIMIT 1`).get(receipt.executionId,recapTool)
+      const appliedChanges = recap && changes?.get(String(row.id))
       for (const item of stored.turns ?? []) {
         if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'value')) continue
         // v0.4 Writer floors predate the publication tag; their committed value was the scene.
@@ -635,14 +698,14 @@ export class Ledger<S> {
             pages.push({blocks,toolCallId,...(events.success && toolCallId ? historicalSource(events.data,toolCallId) : {})})
           }
         }
-        outputs.push(publicReply.parse({scope: publication.scope, [publication.format]: item.value}))
+        if (!light || !item.page) outputs.push(publicReply.parse({scope: publication.scope, [publication.format]: item.value}))
       }
       if (!stored.turns?.length && stored.display.response !== undefined)
         outputs.push({scope: 'scene', text: stored.display.response})
       return [{
-        id: String(row.id), checkpointId: String(p.id), canFork: this.canRestore(String(p.id)),
+        id: String(row.id), checkpointId: String(row.checkpointId), canFork: !selection?.archived,
         action, input, presentation: {...stored, closes, settlementFor:isSettlement ? decision : undefined, outputs, pages, ...(recap && {recap}),
-          ...(recapSource && {recapSource}), ...(appliedChanges && {appliedChanges})}, receipt,
+          ...(hasRecapSource && {hasRecapSource:true}), ...(recapSource && {recapSource}), ...(appliedChanges && {appliedChanges})}, receipt,
         evidence,
       }]
 
@@ -670,9 +733,19 @@ export class Ledger<S> {
     }
     return rows
   }
+  connection(sessionId:string) {
+    const session=this.session(sessionId)
+    const running=this.statement("SELECT id FROM executions WHERE sessionId=? AND branchId=? AND status='running'")
+      .all(sessionId,session.branchId)
+    return {scope:identity.parse(session),revision:session.revision,progress:progressLog(this.db,running.map(r=>String(r.id)))}
+  }
   view(sessionId: string): Snapshot {
     const session = this.session(sessionId)
     const state = this.readCheckpoint(session.checkpointId)
+    const head=this.statement('SELECT id,label,runStart FROM checkpoints WHERE id=?').get(session.checkpointId)!
+    const count=this.statement(`WITH RECURSIVE path(id) AS (
+      SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL
+    ) SELECT count(*) n FROM path`).get(session.checkpointId)!
     return snapshot.parse({
       ...session,
       viewSchemaVersion: 1,
@@ -681,7 +754,9 @@ export class Ledger<S> {
       branches: this.statement('SELECT id,name FROM branches WHERE sessionId=? AND archivedAt IS NULL ORDER BY openingNumber,branchNumber').all(
         sessionId,
       ),
-      checkpoints: this.lineage(session.checkpointId),
+      checkpoints: [head],
+      checkpointCount: Number(count.n),
+      runStart: head.runStart,
     })
   }
   lookup(identity: Identity, source: string, request: string) {
@@ -840,7 +915,7 @@ export class Ledger<S> {
     })
     if ('replayed' in ticket) {
       const snapshot=this.view(c.sessionId)
-      if (!snapshot.checkpoints.some(point=>point.id===ticket.checkpointId)) return reject('HEAD_STALE')
+      if (!this.lineage(snapshot.checkpointId).some(point=>point.id===ticket.checkpointId)) return reject('HEAD_STALE')
       return {receipt:ticket,snapshot}
     }
     const key=c.sessionId+'/'+c.branchId
@@ -1034,6 +1109,7 @@ export class Ledger<S> {
           const start = this.statement('SELECT runStart FROM checkpoints WHERE id=?').get(head)!
           checkpointId = c.action === 'fork' ? (p.sourceCheckpointId ?? head) : String(start.runStart)
           if (!this.lineage(head).some((p) => p.id === checkpointId)) return reject('INVALID_ACTION')
+          this.readCheckpoint(checkpointId)
           branchId = this.createBranch(c.sessionId,checkpointId,c.branchId)
         }
         this.statement(

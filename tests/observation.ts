@@ -438,7 +438,7 @@ async function scenario(browser: Browser, mode: 'regular' | 'sealed' | 'pure' | 
     await page.getByRole('button', { name: '当前分支' }).click()
     await page.getByRole('menuitem', { name: '从本轮起点分叉' }).click()
     const reset = await until(view, (v) => v.branchId !== a.branchId)
-    assert.equal(reset.checkpointId, a.checkpoints.at(-1).id)
+    assert.equal(reset.checkpointId, a.runStart)
     assert.equal(state().prologueSeen, false)
     assert.deepEqual(state().game, coreA)
     await page.reload({ waitUntil: 'domcontentloaded' })

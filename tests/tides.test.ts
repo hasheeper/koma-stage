@@ -144,7 +144,7 @@ it('Fast errors and cancellation leave the turn intact, and empty or malformed r
         const additions=db.prepare(`SELECT path FROM episode_mutations WHERE checkpointId=?
           AND source='action' AND op='add' AND path LIKE '/graph/satellites/%'`).all(snapshot.checkpointId)
         expect(additions.map(row=>row.path).sort()).toEqual(ids.map(id=>'/graph/satellites/'+id).sort())
-        expect(snapshot.checkpoints).toHaveLength(begin.checkpoints.length+1)
+        expect(snapshot.checkpointCount).toBe(begin.checkpointCount!+1)
         expect(snapshot.view).toMatchObject({hud:{satellites:expect.arrayContaining([
           expect.objectContaining({source:'review',name:text.includes('微光')?'微光':'倒影的重温'}),
         ])}})

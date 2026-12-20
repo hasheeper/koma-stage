@@ -84,7 +84,11 @@ it.each([false,true])('publishes one branch-local recap when confirmation comes 
     expect(groups().main.at(-1)?.floor?.presentation.recap).toMatchObject({
       title:'季末总结',overview:expect.stringContaining('再听听杯沿和窗上的雨声。'),
     })
-    expect(z.object({chamber:z.object({snapshots:z.array(z.unknown())})}).parse(ledger.view('local').view).chamber.snapshots).toHaveLength(1)
+    const live=ledger.view('local')
+    expect(live.view).not.toHaveProperty('chamber.snapshots')
+    const memories=z.object({hud:z.object({memories:z.array(z.object({id:z.string(),replay:z.null(),replaySummary:z.object({sceneId:z.string()})}))})}).parse(live.view).hud.memories
+    expect(memories).toHaveLength(1)
+    expect(ledger.readReplay(live,live.checkpointId,memories[0].id)).toMatchObject({sceneId:memories[0].replaySummary.sceneId,beats:expect.any(Array)})
 
     const old = JSON.stringify({quote:'旧版留影',note:'旧版小结',changes:['信物 · 白瓷杯']})
     const settlementFloor = submit()!
@@ -128,7 +132,7 @@ it('resumes a pending settlement only on the latest mount after rapid reloads',a
     expect(events.filter(e=>e.kind==='running').map(e=>e.mountId)).toEqual([close.snapshot.mountId,latest.mountId])
     expect(events.filter(e=>e.kind==='done')).toHaveLength(1)
     const restored=ledger.mount('local','after-settlement')
-    expect(restored.view).toMatchObject({chamber:{phase:'settle',snapshots:[expect.any(Object)]}})
+    expect(restored.view).toMatchObject({chamber:{phase:'settle'},hud:{memories:[expect.any(Object)]}})
     expect(submissions()).toHaveLength(1)
     expect(db.prepare('SELECT count(*) AS n FROM episodes').get()?.n).toBe(2)
     // The previous settlement is now off the path. Its receipt cannot finish this visit.
@@ -158,8 +162,7 @@ it('keeps the published local recap when a pending GM settlement subsequently fa
     expect(ledger.pendingError('local')).toBeUndefined()
     expect(ledger.history('local').filter(floor=>floor.presentation.recap)).toHaveLength(1)
     expect(ledger.recentEpisodes('local')).toEqual([])
-    expect(z.object({chamber:z.object({phase:z.string(),snapshots:z.array(z.unknown())})}).parse(ledger.view('local').view).chamber)
-      .toMatchObject({phase:'settle',snapshots:[expect.any(Object)]})
+    expect(ledger.view('local').view).toMatchObject({chamber:{phase:'settle'},hud:{memories:[expect.any(Object)]}})
   } finally {release();db.close()}
 })
 
@@ -225,6 +228,7 @@ it('keeps the delivered opening until a replacement commits, including cancellat
   try {
     const initial=ledger.mount('local','opening',undefined,{branchId:first.snapshot.branchId,
       expectedHead:ledger.view('local').checkpointId,checkpointId:first.snapshot.checkpointId})
+    const initialPath=ledger.reading(initial,{}).checkpoints!
     const saved=ledger.updateSlot('local',{operation:'save',slot:'slot-1',expectedCheckpointId:initial.checkpointId,version:null}).slots[0]
     const scope=()=>{
       const s=ledger.view('local')
@@ -251,7 +255,8 @@ it('keeps the delivered opening until a replacement commits, including cancellat
       const {snapshot,receipt}=await reroll()
       expect(receipt?.replacesCheckpointId).toBe(previous.checkpointId)
       expect(snapshot.checkpointId).not.toBe(previous.checkpointId)
-      expect(snapshot.checkpoints.slice(1)).toEqual(initial.checkpoints.slice(1))
+      expect(snapshot.checkpointCount).toBe(initial.checkpointCount)
+      expect(ledger.reading(snapshot,{}).checkpoints?.slice(1)).toEqual(initialPath.slice(1))
       expect(snapshot.branchId).toBe(initial.branchId)
       expect(snapshot.branches).toEqual(initial.branches)
       expect(snapshot.view).toMatchObject({chamber:{phase:'theatre'}})

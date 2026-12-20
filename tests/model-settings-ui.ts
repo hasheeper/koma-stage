@@ -203,6 +203,9 @@ try {
         clientRequestId: crypto.randomUUID(),
       })
     }
+    await frame.locator('[data-title-action="enter"]').click()
+    await frame.locator('#openingSkip').press('Enter')
+    await frame.locator('#stage:not([data-opening])').waitFor()
     await issue('whisper', { input: '有水吗？' })
     await issue('enterScene',{room:'dining'})
     await issue('openScene')

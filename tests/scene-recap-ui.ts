@@ -73,8 +73,10 @@ try {
   const small=await browser.newPage({viewport:{width:375,height:760},reducedMotion:'reduce'})
   await small.route('**/api/history',async route=>{
     const response=await route.fetch()
-    const history=await response.json() as {presentation:{recap?:Recap}}[]
-    for(const {presentation} of history) {
+    const history=await response.json() as {cards:{settlement?:{presentation:{recap?:Recap}}}[]}
+    for(const {settlement} of history.cards) {
+      if(!settlement) continue
+      const {presentation}=settlement
       if(presentation.recap?.title!==sceneProposal.title) continue
       presentation.recap.episodes=[{...presentation.recap.episodes[1],startTurn:1}]
     }

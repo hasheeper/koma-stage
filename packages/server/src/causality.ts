@@ -61,18 +61,17 @@ export function sceneChanges(db: DatabaseSync, checkpointId: string) {
 }
 
 // The same GM floor can be confirmed on sibling branches. Only this head's join counts.
-export function recapChanges(db: DatabaseSync, head: string) {
+export function recapChanges(db: DatabaseSync, head: string, floorIds?:string[]) {
   type Applied = {sourceEpisodeId:string; changes:{path:string; op:'add'|'remove'|'update'}[]}
   const byFloor = new Map<string, Applied[]>()
-  const rows = db.prepare(`WITH RECURSIVE path(id) AS (
-      SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL
-    )
+  const rows = db.prepare(`${runPath}
     SELECT e.gmFloorId,e.sourceEpisodeId,
       json_group_array(json_object('path',m.path,'op',m.op) ORDER BY m.ordinal) FILTER (WHERE m.path IS NOT NULL) AS changes
-    FROM episodes e JOIN path ON e.checkpointId=path.id
+    FROM episodes e JOIN lineage ON e.checkpointId=lineage.id
     LEFT JOIN episode_mutations m ON m.checkpointId=e.checkpointId AND m.source='episode'
       AND m.sourceId=e.episodeId AND m.op<>'touch'
-    GROUP BY e.episodeId ORDER BY e.startTurn`).all(head)
+    ${floorIds ? 'WHERE e.gmFloorId IN (SELECT value FROM json_each(?))' : ''}
+    GROUP BY e.episodeId ORDER BY e.startTurn`).all(head,...(floorIds ? [JSON.stringify(floorIds)] : []))
   for (const row of rows) {
     const floor = String(row.gmFloorId)
     const episodes = byFloor.get(floor) ?? []

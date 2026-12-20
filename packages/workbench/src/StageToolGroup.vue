@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {computed, ref, useId, watch} from 'vue'
+import {useDetail} from './reader'
+import {computed, nextTick, ref, useId, watch} from 'vue'
 import AppIcon from './AppIcon.vue'
 import {object,pretty,type Turn} from './stream'
 import {turnProcess,type TraceItem} from './turn-process'
@@ -10,11 +11,27 @@ const open = ref(false)
 const selected=ref<number>()
 watch(()=>props.turn.id,()=>{open.value=false;selected.value=undefined})
 const field=ref<'brief'|'input'|'result'>('input')
-function toggle() {emit('interact');open.value=!open.value;if(!open.value) selected.value=undefined}
-function select(item:TraceItem) {
+const detail=useDetail()
+function toggle() {
   emit('interact')
-  selected.value=selected.value===item.seq ? undefined : item.seq
-  field.value=item.type==='tool' && object(item.row.input).brief?'brief':'input'
+  open.value=!open.value
+  if (!open.value) selected.value=undefined
+}
+async function select(item:TraceItem) {
+  emit('interact')
+  if (selected.value===item.seq) {
+    selected.value=undefined
+    return
+  }
+  const id=props.turn.id
+  if (item.type==='tool' || item.type==='repair') {
+    if (!await detail(id)) return
+    await nextTick()
+    if (!open.value || props.turn.id!==id) return
+  }
+  const step=items.value.find(step=>step.seq===item.seq && step.type===item.type)
+  field.value=step?.type==='tool' && object(step.row.input).brief?'brief':'input'
+  selected.value=item.seq
 }
 function icon(item:TraceItem) {
   if(item.type==='verification') return 'i-search'

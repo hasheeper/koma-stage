@@ -111,7 +111,7 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
         const receipt=await send('lingerReview',()=>bud?f.locator('#actionConfirm [data-answer="retry"]').click():button.click())
         assert.equal(receipt.floorId,null)
         assert.equal(receipt.publicReplies,undefined)
-        assert.equal(view().checkpoints.length,before.checkpoints.length+1)
+        assert.equal(view().checkpointCount,before.checkpointCount!+1)
         assert.equal(view().activeZone,null)
         assert.equal(ledger.history('local').length,0)
         assert.equal(read().review?.kind,bud?'grow_shield':'block_lethal')
@@ -137,7 +137,7 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
       const scene=read().turn!.script!.id
       if(bud) assert.equal(scene,initial.run.web.buds[0].eventId)
       else if(!last) assert.equal(scene,'reunion-'+read().cradle[0].coreId)
-      else assert.match(scene,/^wane-/)
+      else assert.equal(scene,'pool-42')
       const lookback=f.locator('#sceneLookback')
       assert.equal(await lookback.isVisible(),last)
       await shot(scenario)

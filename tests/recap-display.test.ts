@@ -18,9 +18,14 @@ it('rereads display regex without changing chapter anchors or the GM payload', a
     await writeFile(file,await readFile(join(root,inspector.stream!.recapRulesFile!),'utf8'))
     const server = api(ledger,info,'/surface','local',true,inspector,[],async () => JSON.parse(await readFile(file,'utf8')))
     async function view() {
-      const result = await server.request('/api/history')
+      const request={method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(ledger.view('local'))}
+      const result = await server.request('/api/history',request)
       expect(result.status).toBe(200)
-      return (await result.json()).find((r: {action: string}) => r.action==='commit_scene_settlement')!.presentation
+      const {cards}=await result.json()
+      const row=cards.find((r:{settlement?:unknown})=>r.settlement).settlement
+      expect(row.presentation).not.toHaveProperty('recapSource')
+      const audit=await server.request('/api/executions/'+row.executionId+'/detail',request)
+      return {...row.presentation,recapSource:(await audit.json()).floor.presentation.recapSource}
     }
     const first = await view()
     expect(first.recapSource.arguments).toEqual(sceneProposal)

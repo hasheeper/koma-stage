@@ -76,7 +76,8 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
         assert.equal(await f.locator('[data-candidate="ember"]').isDisabled(),true)
       } else if (!fallback) {
         await f.locator('[data-candidate="ember"]').click()
-        assert.equal(await primary.isDisabled(),true)
+        // One ordinary star is a valid seal, including a lone survivor.
+        assert.equal(await primary.isEnabled(),true)
         await f.locator('[data-candidate="echo"]').click()
         await f.locator('[data-intent="'+intent+'"]').click()
       }

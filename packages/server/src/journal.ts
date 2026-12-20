@@ -1,3 +1,4 @@
+import { runPath } from './causality'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -193,20 +194,19 @@ export class Journal {
       .map((row) => ({ ...row, data: JSON.parse(String(row.data)) }) as ExecutionEvent)
   }
   list(sessionId: string, branchId: string) {
+    const branch=this.db.prepare('SELECT head FROM branches WHERE id=? AND sessionId=?').get(branchId,sessionId)
+    if (!branch) return []
     return this.db
       .prepare(
-        `WITH RECURSIVE path(id) AS (
-          SELECT head FROM branches WHERE id=?
-          UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL
-        )
+        `${runPath}
         SELECT e.id,e.status,e.clientRequestId FROM executions e
         JOIN execution_events first ON first.executionId=e.id AND first.seq=1
         WHERE e.sessionId=? AND (e.branchId=? OR e.id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?))
           AND CASE WHEN e.status='done' THEN json_extract(e.receipt,'$.checkpointId')
-                   ELSE json_extract(first.data,'$.expectedCheckpointId') END IN path
+                   ELSE json_extract(first.data,'$.expectedCheckpointId') END IN (SELECT id FROM lineage)
         ORDER BY e.rowid`,
       )
-      .all(branchId, sessionId, branchId, branchId)
+      .all(branch.head, sessionId, branchId, branchId)
       .map((r) => ({
         id: String(r.id),
         status: String(r.status),

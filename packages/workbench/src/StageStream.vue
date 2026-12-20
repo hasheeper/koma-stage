@@ -62,8 +62,45 @@ const memories=computed(()=>{
   }
   return before
 })
-const groups = computed(() => compactGroups(visibleTurns.value,new Set(memories.value.keys())))
-function reading() {follow=false}
+const allGroups = computed(() => compactGroups(visibleTurns.value,new Set(memories.value.keys())))
+const windowSize=20
+const first=ref<number>()
+const start=computed(()=>first.value ?? Math.max(0,allGroups.value.length-windowSize))
+const groups=computed(()=>allGroups.value.slice(start.value,start.value+3*windowSize))
+const hasNext=computed(()=>start.value+groups.value.length<allGroups.value.length)
+function hold() {
+  follow=false
+  first.value=start.value
+}
+let shifting=false
+async function shift(direction:number) {
+  const el=scroller.value
+  if (!el || shifting) return
+  const next=Math.max(0,start.value+direction*windowSize)
+  if (next===start.value || (direction>0 && !hasNext.value)) return
+  const anchor=content.value?.querySelectorAll<HTMLElement>('.turn-group')[direction>0 ? windowSize : 0]
+  if (!anchor) return
+  const y=anchor.getBoundingClientRect().top
+  shifting=true
+  follow=false
+  first.value=next
+  await nextTick()
+  el.scrollTop+=anchor.getBoundingClientRect().top-y
+  placed=el.scrollTop
+  shifting=false
+  locate(el)
+}
+function position() {
+  return {first:first.value,top:scroller.value?.scrollTop ?? 0}
+}
+async function restore(saved:ReturnType<typeof position>) {
+  follow=false
+  first.value=saved.first
+  await nextTick()
+  if (scroller.value) placed=scroller.value.scrollTop=saved.top
+  wake()
+}
+function reading() {hold()}
 const isOpening = (t:Turn) => props.inZone && (t.entry || props.vocabulary.execution.policies[t.action]?.entryAction)
 
 function placeActionTip(event:Event) {
@@ -106,24 +143,37 @@ function wake() {
   if (props.active && !frame) frame = requestAnimationFrame(step)
 }
 function latest(instant = false) {
+  first.value=undefined
   follow = true
   if (scroller.value && instant) placed = scroller.value.scrollTop = scroller.value.scrollHeight
   wake()
 }
 function wheel(e: WheelEvent) {
-  if (e.deltaY < 0) follow = false
+  if (e.deltaY < 0) {
+    hold()
+    if ((scroller.value?.scrollTop ?? 0)<48) void shift(-1)
+  }
 }
 function scrolled() {
   const el = scroller.value
   if (!el || !props.active) return
-  if (bottom(el)) follow = true
-  else if (el.scrollTop < placed - 2) follow = false
+  if (!shifting && el.scrollTop < placed-2) {
+    hold()
+    if (el.scrollTop<48) void shift(-1)
+  } else if (bottom(el) && !shifting) {
+    if (hasNext.value && !follow) void shift(1)
+    else if (!hasNext.value) follow=true
+  }
   placed = el.scrollTop
   wake()
 }
 async function jump(id: string) {
   follow = false
-  const group = groups.value.find((g) => g.items.some((t) => t.id === id))
+  const index=allGroups.value.findIndex(g=>g.items.some(t=>t.id===id))
+  if (index<0) return
+  if (index<start.value || index>=start.value+groups.value.length)
+    first.value=Math.max(0,index-2)
+  const group=allGroups.value[index]
   if (group && group.items.length > 1) expanded.value.add(group.id)
   await nextTick()
   const el = scroller.value,
@@ -133,7 +183,7 @@ async function jump(id: string) {
     locate(el)
   }
 }
-defineExpose({jump, away})
+defineExpose({jump, away, position, restore})
 const resized = new ResizeObserver(wake)
 onMounted(() => {
   if (scroller.value) resized.observe(scroller.value)
@@ -144,7 +194,10 @@ onBeforeUnmount(() => {
   resized.disconnect()
   cancelAnimationFrame(frame)
 })
-watch(() => props.turns, wake, { flush: 'post' })
+watch(() => props.turns, () => {
+  if (follow && hasNext.value) first.value=undefined
+  wake()
+}, { flush: 'post' })
 watch(
   () => props.branch,
   () => {
@@ -227,7 +280,7 @@ watch(
                       </template>
                     </template>
                   </template>
-                  <StageRecapCard v-if="!zoneCard(t) && t.floor?.presentation.recap" :label="t.label"
+                  <StageRecapCard v-if="!zoneCard(t) && t.floor?.presentation.recap" :execution-id="t.id" :has-source="t.floor.presentation.hasRecapSource" :label="t.label"
                     :recap="t.floor.presentation.recapView ?? t.floor.presentation.recap" :source="t.floor.presentation.recapSource"
                     :applied="t.floor.presentation.appliedChanges"
                     :rule-error="t.floor.presentation.recapRuleError"/>
@@ -252,10 +305,10 @@ watch(
           </template>
         </div>
         </template>
-        <template v-if="scope">
+        <template v-if="scope && !hasNext">
           <StageMemory v-for="a in memories.get('')" :key="a.id" :archive="a" :scope="scope" @reading="reading"/>
         </template>
-        <slot v-if="!inZone" name="compaction"/>
+        <slot v-if="!inZone && !hasNext" name="compaction"/>
       </div>
     </main>
     <StageTimeline
@@ -288,6 +341,7 @@ watch(
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
   padding: 22px var(--ask-reading-inset, 20px) 16px;
   scrollbar-width: none;
   color: var(--fg-2);

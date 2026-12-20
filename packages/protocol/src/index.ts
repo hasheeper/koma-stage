@@ -85,7 +85,10 @@ export const snapshot = identity.extend({
   view: wireJson,
   activeZone: zoneRef.nullable().optional(),
   branches: z.array(z.object({ id, name: id })),
+  // Older hosts sent the whole directory here. New snapshots carry only the head.
   checkpoints: z.array(z.object({ id, label: id })),
+  checkpointCount: z.int().positive().optional(),
+  runStart: id.optional(),
 })
 export type Snapshot = z.infer<typeof snapshot>
 export const hello = z.object({ type: z.literal('hello'), versions: z.array(z.int()), mountId: id })
@@ -216,13 +219,19 @@ export const down = z.discriminatedUnion('type', [
   identity.extend({ type: z.literal('ui.surface.restoreFocus') }),
   identity.extend({ type: z.literal('ui.inspector.configured'), requestId: id }),
   surfaceRetry,
+  identity.extend({type:z.literal('ui.replay.result'), requestId:id, replay:wireJson.optional()}),
   identity.extend({type:z.literal('ui.folio.result'), requestId:id, folio:folio.optional(), error:z.string().optional()}),
 ])
+export const replayRequest = identity.extend({
+  type:z.literal('ui.replay'), requestId:id, expectedCheckpointId:id, replayId:id,
+})
+export type ReplayRequest = z.infer<typeof replayRequest>
 export const up = z.discriminatedUnion('type', [
   command.extend({ type: z.literal('command') }),
-  folioRequest,
+  folioRequest, replayRequest,
   identity.extend({ type:z.literal('ui.launcher') }),
-  identity.extend({ type: z.literal('ready'), activity: z.literal(true).optional() }),
+  identity.extend({ type: z.literal('ready'), activity: z.literal(true).optional(), title:z.boolean().optional() }),
+  identity.extend({ type: z.literal('ui.surface.title'), visible:z.boolean() }),
   identity.extend({ type: z.literal('ui.inspector.toggle') }),
   identity.extend({ type: z.literal('ui.inspector.configure'), requestId: id }),
 ])
@@ -370,6 +379,8 @@ export interface KomaApp<S> {
   initial(): S
   state: z.ZodType<S>
   projectView(state: S): unknown
+  /** Resolve a public replay on the currently mounted checkpoint only. */
+  projectReplay?(state:S, replayId:string): unknown
   projectSaveSummary?(state: S): SaveSummary
   saveSlots?: readonly string[]
   activeZone?(state: S): ZoneRef | null

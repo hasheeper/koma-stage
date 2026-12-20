@@ -11,7 +11,7 @@ assert.deepEqual(bootstrap.modelLabels,['Mock GM','Mock Writer'])
 assert.equal(bootstrap.release,'0.5.0')
 const out=resolve(process.env.STAGE_SHOTS_DIR ?? resolve(process.env.LUTIE_ROOT ?? '../project-lutie','docs/figures/koma-stage-v050'))
 await mkdir(out,{recursive:true})
-const browser=await chromium.launch({channel:'msedge',headless:false})
+const browser=await chromium.launch({headless:!process.env.STAGE_HEADED,channel:process.env.STAGE_BROWSER_CHANNEL})
 try {
   const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce',deviceScaleFactor:2})
   const errors:string[]=[]
@@ -61,7 +61,10 @@ try {
   assert.equal(await card.count(),1)
   assert.match(await main.locator('.zone-card').innerText(),/2 轮/)
   assert.equal(await main.locator('.zone-card .preview').innerText(),'露缇杯子只响了一下。雨还在响。')
-  const floor=(await (await fetch(url+'/api/history')).json()).find((row:{action:string})=>row.action==='respondScene')
+  const request={method:'POST',headers:{origin:url,'content-type':'application/json'},body:JSON.stringify(await (await fetch(url+'/api/view')).json())}
+  const {cards}=await (await fetch(url+'/api/history',request)).json()
+  const row=cards.flatMap((card:{rounds?:unknown[]})=>card.rounds ?? []).find((r:{action:string})=>r.action==='respondScene')
+  const {floor,events}=await (await fetch(url+'/api/executions/'+row.executionId+'/detail',request)).json()
   const source:WriterPage=floor.presentation.pages[0]
   const lore=source.entries!.filter(e=>e.marker==='world_lore_before'||e.marker==='world_lore_after').flatMap(e=>e.items ?? [])
   const layers=source.entries!.filter(e=>e.kind==='text' || e.kind==='tail' || e.marker==='output_protocol')
@@ -90,6 +93,7 @@ try {
   await summary.click()
   const tools=director.locator('.step-toggle')
   assert.equal(await tools.count(),2)
+  assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').filter(e=>e.name.endsWith('/detail')).length),0)
   assert.equal(await director.locator('pre').count(),0)
   await shot('tool-list')
   await tools.last().focus()
@@ -212,7 +216,7 @@ try {
   const list=deck.getByRole('tabpanel')
   const top=list.locator('[data-section] > .tree-guide > .prompt-entry')
   const before=source.entries!.find(e=>e.marker==='world_lore_before')!.items!
-  const wire=floor.evidence.find((event:{seq:number})=>event.seq===source.contextSeq).data.messages
+  const wire=events.find((event:{seq:number})=>event.seq===source.contextSeq).data.messages
   assert.deepEqual(await top.evaluateAll(rows=>rows.map(el=>el.getAttribute('data-kind'))),[
     ...Array(source.entries!.findIndex(e=>e.marker==='world_lore_before')).fill('prompt'),
     'world','scene','world','note','history','current',

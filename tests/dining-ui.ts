@@ -285,6 +285,7 @@ try {
   if(!live) assert.deepEqual(captures.filter(c=>c.model==='gm').map(c=>c.reasoning_effort),[undefined,'none'])
   if (!live) {
     const original=current(),hyd=read().vitals.hyd
+    const priorPath=ledger.branchPoints('local',original.branchId).slice(1)
     await page.getByRole('button',{name:'打开观测工作台'}).click()
     const turn=page.getByRole('region',{name:'场景子区'}).locator('[data-checkpoint-id="'+original.checkpointId+'"]')
     await turn.hover()
@@ -296,7 +297,8 @@ try {
     assert.equal(current().branchId,original.branchId)
     assert.deepEqual(current().branches,original.branches)
     assert.notEqual(current().checkpointId,original.checkpointId)
-    assert.deepEqual(current().checkpoints.slice(1),original.checkpoints.slice(1))
+    assert.equal(current().checkpointCount,original.checkpointCount)
+    assert.deepEqual(ledger.branchPoints('local',original.branchId).slice(1),priorPath)
     await f.locator('#whisper').filter({hasText:opening.beats[0]}).waitFor()
     assert.equal(read().vitals.hyd,hyd)
     // The inherited opening has a floor but no local execution in this branch.
@@ -576,7 +578,7 @@ try {
     const opening=current()
     assert.equal(opening.branches.find(branch=>branch.id===opening.branchId)?.name,'开局 2')
     assert.equal(db.prepare('SELECT head FROM branches WHERE id=?').get(old.branchId)?.head,old.checkpointId)
-    assert.equal(opening.checkpoints.length,1)
+    assert.equal(opening.checkpointCount,1)
     await page.getByRole('button',{name:'打开观测工作台'}).click()
     await page.getByRole('button',{name:'当前分支'}).click()
     await sendAndWait('fork',()=>page.getByRole('menuitem',{name:'从当前处分叉'}).click())

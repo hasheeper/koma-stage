@@ -81,7 +81,16 @@ export function makeTurns(
     floors = new Map<string, Floor>()
   for (const f of [...history].reverse()) {
     floors.set(f.receipt.executionId, f)
-    if (!byId.has(f.receipt.executionId)) {
+    const row=f.reading
+    const detail=byId.get(f.receipt.executionId)
+    if (row && !f.evidence) {
+      const base={sessionId:s.sessionId,mountId:s.mountId,mountEpoch:s.mountEpoch,branchId:row.branchId ?? s.branchId,
+        executionId:row.executionId,clientRequestId:row.executionId,at:row.at}
+      byId.set(row.executionId,[
+        {...base,seq:1,kind:'running',data:{action:row.action,expectedCheckpointId:row.parent ?? '',payload:null}},
+        ...(row.steps ?? []).map(step=>({...base,...step})),
+      ])
+    } else if (!detail) {
       const parsed = executionEvent.array().safeParse(f.evidence)
       byId.set(f.receipt.executionId, parsed.success ? parsed.data : [])
     }
@@ -138,7 +147,7 @@ export function makeTurns(
     const values = (p?.turns ?? []).map(object)
     const writerRow = [...calls.values()].findLast((c) => c.name === 'run_writer')
     const presetId = str(
-      values[0]?.presetId ?? object(writerRow?.input).presetId ?? object(policy.writer).presetId,
+      values[0]?.presetId ?? f?.reading?.preset ?? object(writerRow?.input).presetId ?? object(policy.writer).presetId,
     )
     const outputs = [...publicReplies, ...(p?.outputs ?? [])]
     const tools = [...calls.values()],
@@ -170,7 +179,7 @@ export function makeTurns(
         : err.name==='SyntaxError' ? failureMessages.format : '这轮未能完成'
     const source = start?.branchId ?? s.branchId
     const compact =
-      (values[0]?.uiDensity ?? v.presets[presetId]?.uiDensity) === 'compact' && status === 'done' ? presetId : undefined
+      (f?.reading?.compact || (values[0]?.uiDensity ?? v.presets[presetId]?.uiDensity) === 'compact') && status === 'done' ? presetId : undefined
     turns.push({
       id,
       branch: source,
@@ -196,7 +205,7 @@ export function makeTurns(
       canReroll:!!v.execution.policies[action]?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
       time: start?.at ?? 0,
       floor: f,
-      canFork: !!f?.canFork && s.checkpoints.some((p) => p.id === f.checkpointId),
+      canFork: !!f?.canFork,
       featured: f?.presentation.display.featured ?? !!spec?.featured,
       compact,
       summary: p?.display.summary ?? (f && spec?.summary ? [] : undefined),

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
+import {useDetail} from './reader'
 import {actorName} from './stream'
 import AppIcon from './AppIcon.vue'
 import StageRecapBody from './StageRecapBody.vue'
@@ -18,16 +19,24 @@ const title = computed(() => {
   return total.startsWith(scene+' · ') ? total : `${scene} · ${total}`
 })
 const raw = ref(false)
+const detail=useDetail()
+async function toggleSource() {
+  const id=props.zone.settlement?.id
+  if (raw.value || (id && await detail(id))) raw.value=!raw.value
+}
+const last=computed(()=>props.zone.turns.findLast(t=>t.floor)?.floor?.reading)
 const bodyId = useId()
 const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原始交付结构')
 const page = computed(() => props.zone.turns.findLast(turn => turn.floor && turn.pages.length)?.pages.at(-1))
 const preview = computed(() => {
   const blocks = page.value?.blocks
-  const line = blocks?.findLast(b => actorName(b,props.speakers)) ?? blocks?.at(-1)
+  const line = last.value?.preview ?? blocks?.findLast(b => actorName(b,props.speakers)) ?? blocks?.at(-1)
   if (!line) return
   return {text:line.text, by:actorName(line,props.speakers)}
 })
 const counts = computed(() => {
+  const counts=last.value?.counts
+  if (counts) return ['预设','世界书','场记'].map((label,i)=>({label,value:counts[i]}))
   const entries=page.value?.entries
   if(entries) return [
     {label:'预设',value:entries.filter(e=>e.kind==='text'||e.kind==='tail'||e.marker==='output_protocol').length},
@@ -52,8 +61,8 @@ const counts = computed(() => {
         <span v-else>{{ active ? '正在演出' : '已归档' }} · {{ zone.ref.zoneTurn }} 轮</span>
       </div>
       <div class="zone-actions">
-        <button v-if="archived && report?.recapSource" type="button" class="icon-action raw-toggle" :aria-label="rawLabel"
-          :data-tip="rawLabel" :aria-controls="bodyId" :aria-pressed="raw" @click="raw = !raw"><AppIcon name="i-code"/></button>
+        <button v-if="archived && (report?.hasRecapSource || report?.recapSource)" type="button" class="icon-action raw-toggle" :aria-label="rawLabel"
+          :data-tip="rawLabel" :aria-controls="bodyId" :aria-pressed="raw" @click="toggleSource"><AppIcon name="i-code"/></button>
         <button class="enter" :class="{'stage-continue':active}" :data-zone-card="zone.ref.zoneId" :aria-label="(active?'回到现场':'查看回放')+' · '+zone.ref.title" @click="$emit('enter')">
           {{ active ? '回到现场' : '查看回放' }}<AppIcon name="i-chevron"/>
         </button>

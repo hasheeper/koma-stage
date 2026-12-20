@@ -1,3 +1,4 @@
+import {createReader} from './reader'
 import { hostModels } from './host-models'
 import { hc } from 'hono/client'
 import type { AppType } from '@koma/server/api'
@@ -19,7 +20,7 @@ import {
   type Command,
   type Json,
   type Receipt,
-  type Snapshot, type FolioRequest,
+  type Snapshot, type ReplayRequest, type FolioRequest,
 } from '@koma/protocol'
 const params=new URLSearchParams(location.search)
 const sessionId=params.get('session')
@@ -32,42 +33,33 @@ export const client=apiClient(workKey,sessionId)
 export type Bootstrap = Awaited<
   ReturnType<Awaited<ReturnType<typeof client.api.bootstrap.$get>>['json']>
 >
-export type History = Awaited<ReturnType<Awaited<ReturnType<typeof client.api.history.$get>>['json']>>
+export type {History} from './reader'
 const backgroundFailure = identity.extend({type:z.literal('error'),clientRequestId:z.string().startsWith('background/'),error:failure})
 type RetryOutcome = { receipt?: Receipt; error?: z.infer<typeof failure> }
 const unavailable = {code:'UNAVAILABLE',retryable:true} as const
 export function surface(frame: () => HTMLIFrameElement | null, toggle: () => void, configure: () => Promise<boolean>, launcher:()=>void) {
   const config = shallowRef<Bootstrap>(),
-    current = shallowRef<Snapshot>(),
-    rows = shallowRef<History>([])
+    current = shallowRef<Snapshot>()
   const models = hostModels(client)
   const contextRevision=ref(0)
+  const title=ref(false)
   const records = shallowRef<Map<string, ExecutionEvent[]>>(new Map())
-  function merge(incoming: ExecutionEvent[], fromBranchHistory = false) {
-    const merged = new Map(records.value)
-    for (const event of incoming) {
-      if (event.sessionId !== current.value?.sessionId || (!fromBranchHistory && !sameMount(event,current.value)))
-        continue
-      const existing = merged.get(event.executionId) ?? []
-      if (existing.some((e) => e.seq === event.seq)) continue
-      merged.set(
-        event.executionId,
-        [...existing, event].sort((a, b) => a.seq - b.seq),
-      )
-    }
-    records.value = merged
+  const reader=createReader(client,current,records)
+  function merge(event:ExecutionEvent) {
+    if (!current.value || !sameMount(event,current.value)) return
+    const id=event.executionId
+    const merged=new Map(records.value)
+    const prior=merged.get(id) ?? []
+    if (prior.some(e=>e.seq===event.seq)) return
+    reader.invalidate(id)
+    if (!reader.active && ['done','cancelled','failed'].includes(event.kind)) merged.delete(id)
+    else if (!reader.active) merged.set(id,[...prior.filter(e=>e.kind==='running').slice(-1),event])
+    else merged.set(id,[...prior,event])
+    records.value=merged
   }
-  async function hydrate(s: Snapshot) {
-    if (!config.value?.capabilities.inspector) return
-    try {
-      const r = await client.api.executions.$get({ query: { branchId: s.branchId } })
-      if (r.ok) {
-        const history = await r.json()
-        if (current.value && sameMount(current.value, s)) merge(history.flatMap(e => e.events), true)
-      }
-    } catch {
-      /* EventSource reopens and rehydrates from the durable journal. */
-    }
+  function closeReader() {
+    reader.close()
+    records.value=new Map([...records.value].filter(([,events])=>!['done','failed','cancelled'].includes(events.at(-1)!.kind)))
   }
   async function cancel(executionId: string) {
     const scope = current.value
@@ -78,7 +70,6 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         json: identity.parse(scope),
       })
       if (!r.ok) throw Error()
-      await hydrate(scope)
     } catch {
       error.value = '停止请求未送达，请再试一次。'
     }
@@ -102,6 +93,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   }
   let mounting = Promise.resolve()
   function clear() {
+    closeReader()
     modelRecovery=undefined
     retrying=undefined
     handshake++
@@ -117,19 +109,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
     clear()
     error.value = reason
   }
-  async function history(s: Snapshot) {
-    if (!config.value?.capabilities.inspector) return
-    try {
-      const r = await client.api.history.$get()
-      if (r.ok) {
-        const h = await r.json()
-        if (current.value?.revision === s.revision) rows.value = h
-      }
-    } catch {
-      /* the next committed view reloads the history */
-    }
-  }
-  function apply(s: Snapshot, completed?: Receipt) {
+  function apply(s: Snapshot, completed?: Receipt, change=completed) {
     const before = current.value
     if (!before || s.sessionId !== before.sessionId) return
     if (s.revision < before.revision) {
@@ -145,18 +125,26 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       const type = s.mountEpoch === before.mountEpoch ? 'commit' : 'replace'
       if ((type === 'commit' && s.branchId !== before.branchId) || s.mountEpoch < before.mountEpoch)
         return
-      if (type === 'replace') {
+      const replaced=type==='replace' || before.runStart!==s.runStart || !!change?.replacesCheckpointId
+      if (replaced) {
         modelRecovery=undefined
         retrying=undefined
-        rows.value = []
         records.value = new Map()
       }
       current.value = s
-      if (type === 'replace') void hydrate(s)
+      if (replaced) {
+        if (reader.active) void reader.open(s.activeZone?.zoneId)
+      } else if (s.checkpointId!==before.checkpointId) reader.commit(s,change)
       port?.postMessage({ ...s, type, completed })
-      void history(s)
     } else if (completed)
       port?.postMessage({ ...identity.parse(s), type: 'receipt', receipt: completed })
+  }
+  async function readReplay(request:ReplayRequest) {
+    const channel=port
+    const response=await client.api.replay.$post({json:request}).catch(()=>undefined)
+    const data=response?.ok ? await response.json().catch(()=>undefined) : undefined
+    if (channel===port && current.value && sameMount(current.value,request))
+      channel?.postMessage({...identity.parse(request),type:'ui.replay.result',requestId:request.requestId,replay:data?.replay})
   }
   async function folio(request:FolioRequest) {
     const channel=port
@@ -205,7 +193,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         // A lost HTTP response may follow a successful COMMIT. Read the receipt using the current mount.
         const recovered=await recoverReceipt(c,c.clientRequestId)
         if (!recovered) throw e
-        apply(recovered.live, fromGame ? recovered.saved : undefined)
+        apply(recovered.live, fromGame ? recovered.saved : undefined,recovered.saved)
         return
       }
       if (!r.ok) throw await r.json()
@@ -214,7 +202,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         result = receipt.parse(data.receipt)
       if (current.value?.mountId !== c.mountId) return
       if (!sameMount(current.value, c) && !sameMount(current.value, s)) return
-      apply(s, fromGame ? result : undefined)
+      apply(s, fromGame ? result : undefined,result)
     } catch (e) {
       const problem = failure.safeParse(e)
       if (fromGame)
@@ -244,23 +232,26 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   async function replay(executionId:string, operation:'retry'|'resume'|'reroll') {
     const scope=current.value
     if (!scope || working.value) return
-    // A fork inherits floors from its parent, but not the parent's live journal.
-    const floor=operation==='reroll' && rows.value.find(row=>row.receipt.executionId===executionId)
-    const input = z.object({action:z.string(),payload:z.json(),rerollFrom:z.string().optional()}).safeParse(
-      floor ? {action:floor.action,payload:floor.input} : records.value.get(executionId)?.findLast(event=>event.kind==='running')?.data)
-    if (!input.success) return
-    const failureEvent=records.value.get(executionId)?.findLast(e=>e.kind==='failed' || e.kind==='cancelled')
+    const input=operation==='reroll' ? undefined : await client.api.executions[':id'].input.$post({
+      param:{id:executionId},json:identity.parse(scope),
+    }).then(res=>res.ok ? res.json() : undefined).catch(()=>undefined)
+    if (current.value!==scope || working.value || !reader.active || reader.archive.value) return
+    if (operation!=='reroll' && !input) {
+      error.value='这次操作已过期，请刷新当前记录。'
+      return
+    }
+    const failureEvent=reader.records.value.get(executionId)?.findLast(e=>e.kind==='failed' || e.kind==='cancelled')
     const point=z.object({recovery:recoveryPoint}).safeParse(failureEvent?.data).data?.recovery
     if (operation==='resume' && !point) return
     const clientRequestId=crypto.randomUUID()
     const requestId=operation==='resume' ? point!.clientRequestId : clientRequestId
     // Keep the delivered scene playable until a replacement actually commits.
-    const handshake = operation!=='reroll' && !input.data.rerollFrom ? {
-      ...identity.parse(scope),type:'ui.surface.retry',executionId,requestId,action:input.data.action,
+    const handshake = input && !input.rerollFrom ? {
+      ...identity.parse(scope),type:'ui.surface.retry',executionId,requestId,action:input.action,
     } as const : undefined
     let complete!: (outcome:RetryOutcome)=>void
     const result=new Promise<RetryOutcome>(resolve=>{complete=resolve})
-    const attempt={scope,...input.data,result}
+    const attempt=input && {scope,...input,result}
     let outcome: RetryOutcome = {error:unavailable}
     forwarded.add(requestId)
     working.value++
@@ -329,9 +320,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       const s = await latest
       if (!s || token !== handshake) return
       current.value = s
-      rows.value = []
       records.value = new Map()
-      void history(s)
       const channel = new MessageChannel()
       let subscribed = false
       port = channel.port1
@@ -341,10 +330,16 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         if (m.data.type === 'ready') {
           clearTimeout(timer)
           subscribed = !!cfg.capabilities.activity && m.data.activity === true
+          title.value=m.data.title===true
           ready.value = true
           return
         }
         if (!ready.value) return
+        if (m.data.type==='ui.surface.title') {
+          title.value=m.data.visible
+          return
+        }
+        if (m.data.type==='ui.replay') return void readReplay(m.data)
         if (m.data.type==='ui.folio') return void folio(m.data)
         if (m.data.type==='ui.launcher') return launcher()
         if (m.data.type === 'ui.inspector.toggle') {
@@ -374,6 +369,8 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       )
       timer = setTimeout(() => fail('观察舱连接超时，请重新打开。'), 12000)
       const eventUrl=client.api.events.$url()
+      eventUrl.searchParams.set('mounted',s.mountId)
+      eventUrl.searchParams.set('revision',String(s.revision))
       if (sessionId) eventUrl.searchParams.set('session',sessionId)
       events=new EventSource(eventUrl)
       const refreshModels = () => {
@@ -383,19 +380,37 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
       events.addEventListener('context',()=>{
         if (token===handshake) contextRevision.value++
       })
+      let connected=false
       events.addEventListener('open', () => {
-        contextRevision.value++
-        if (token === handshake && current.value) {
+        if (token !== handshake) return
+        if (connected) {
+          contextRevision.value++
           refreshModels()
-          void hydrate(current.value)
-          void history(current.value)
         }
+        connected=true
+      })
+      events.addEventListener('progress',ev=>{
+        if (token!==handshake) return
+        const fresh=executionEvent.array().safeParse(JSON.parse(ev.data))
+        if (!fresh.success) return
+        const ids=new Set(fresh.data.map(e=>e.executionId))
+        const next=new Map(records.value)
+        let missedEnd=false
+        for (const [id,list] of next) {
+          if (!ids.has(id) && !['done','cancelled','failed'].includes(list.at(-1)!.kind)) {
+            next.delete(id)
+            missedEnd=true
+          }
+        }
+        records.value=next
+        for (const event of fresh.data) merge(event)
+        if (missedEnd && reader.active && !reader.archive.value) void reader.load(true)
       })
       events.addEventListener('execution', (ev) => {
         if (token !== handshake) return
         const parsed = executionEvent.safeParse(JSON.parse((ev as MessageEvent).data))
         if (parsed.success) {
-          merge([parsed.data])
+          merge(parsed.data)
           if (['running','failed','cancelled','done'].includes(parsed.data.kind)) contextRevision.value++
         }
       })
@@ -417,7 +432,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
           .safeParse(JSON.parse((ev as MessageEvent).data))
         if (!event.success) return
         const { snapshot: s, receipt: r } = event.data
-        apply(s, r && forwarded.has(r.clientRequestId) ? r : undefined)
+        apply(s, r && forwarded.has(r.clientRequestId) ? r : undefined,r)
       })
     } catch {
       if (token === handshake) fail('无法接入观测记录。')
@@ -443,6 +458,6 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
     clear()
     window.removeEventListener('message', onHello)
   }
-  return { config, models, contextRevision, current, rows, records, cancel, error, ready, working, start, stop, action, replay, restore,
+  return { config, models, contextRevision, current, title, reader, closeReader, records, cancel, error, ready, working, start, stop, action, replay, restore,
     finishModelRecovery, hasModelRecovery:()=>!!modelRecovery }
 }

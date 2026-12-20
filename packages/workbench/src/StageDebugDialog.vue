@@ -9,6 +9,8 @@ import { object, pretty, type Turn } from './stream'
 import { tokenUsage } from './usage'
 import { reasonLabel } from './gm-context'
 import { writerRequests } from './writer-evidence'
+import {useDetail} from './reader'
+const detail=useDetail()
 const props = defineProps<{ turn: Turn; callId?:string }>(),
   emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -187,7 +189,7 @@ const lastReply = computed(() => {
       <section v-if="turn.priorFailures?.length" class="debug-sec">
         <div class="debug-sh"><h3>此前的尝试</h3></div>
         <div class="debug-list">
-          <StageAccordion v-for="(attempt,i) in turn.priorFailures" :key="attempt.id" class="debug-card" :title="'第 '+(i+1)+' 次 · '+attempt.label">
+          <StageAccordion v-for="(attempt,i) in turn.priorFailures" :key="attempt.id" class="debug-card" :title="'第 '+(i+1)+' 次 · '+attempt.label" @update:open="open=>open && detail(attempt.id)">
             <pre tabindex="0">{{ pretty(attempt.events) }}</pre>
           </StageAccordion>
         </div>

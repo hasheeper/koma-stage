@@ -1,4 +1,4 @@
-import type {Folio,FolioRequest} from './index'
+import type {Folio,FolioRequest,ReplayRequest} from './index'
 import {
   down,
   hello,
@@ -31,6 +31,7 @@ export type SurfaceOptions<View> = {
   decode: (value:unknown)=>View
   timeoutMs?: (action:string)=>number
   focusTarget?: ()=>HTMLElement | null
+  startsAtTitle?:boolean
   messages?: {connect?:string; switched?:string; folioTimeout?:string; folioChanged?:string}
 }
 
@@ -90,6 +91,22 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
   }>()
   const scope = () => identity.parse(snapshot)
   const requests=new Map<string,(folio?:Folio,error?:string)=>void>()
+  const replays=new Map<string,(value?:Json)=>void>()
+  function readReplay(replayId:string) {
+    if (disposed) return Promise.reject(new DOMException('连接已关闭','AbortError'))
+    const requestId=crypto.randomUUID()
+    const expectedCheckpointId=snapshot.checkpointId
+    return new Promise<Json>((resolve,reject)=>{
+      const timer=setTimeout(()=>replays.get(requestId)?.(),12000)
+      replays.set(requestId,value=>{
+        clearTimeout(timer)
+        replays.delete(requestId)
+        if (snapshot.checkpointId===expectedCheckpointId && value!==undefined) resolve(value)
+        else reject(new Error('留影已更新，请重新打开。'))
+      })
+      port.postMessage({...scope(),type:'ui.replay',requestId,expectedCheckpointId,replayId} satisfies ReplayRequest)
+    })
+  }
   function hostedFolio(operation:FolioRequest['operation'],slot?:string,version?:string|null,note?:string,fork?:boolean) {
     if (disposed) return Promise.reject(new DOMException('连接已关闭', 'AbortError'))
     const requestId=crypto.randomUUID()
@@ -107,6 +124,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
   }
   function cancel(except?: string) {
     localEpoch++
+    for (const settle of replays.values()) settle()
     lastBackgroundError = undefined
     recentRetry?.complete?.({error:{code:'MOUNT_STALE',retryable:false}})
     recentRetry = undefined
@@ -134,6 +152,10 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
     if (!v.success) return
     const m = v.data
     if (m.mountId !== mountId || m.sessionId !== snapshot.sessionId) return
+    if (m.type==='ui.replay.result') {
+      if (sameMount(snapshot,m)) replays.get(m.requestId)?.(m.replay)
+      return
+    }
     if (m.type==='ui.folio.result') {
       if (!sameMount(snapshot,m)) return
       requests.get(m.requestId)?.(m.folio,m.error)
@@ -295,11 +317,12 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
     backgroundErrors.clear()
   }
   window.addEventListener('pagehide', dispose, {once:true})
-  port.postMessage({ type: 'ready', ...scope(), ...(msg.capabilities.activity && { activity: true }) })
+  port.postMessage({ type: 'ready', ...scope(), ...(options.startsAtTitle && {title:true}), ...(msg.capabilities.activity && { activity: true }) })
   return {
     hosted: true,
     entryIntent:msg.entryIntent,
-    hostedFolio,
+    hostedFolio, readReplay,
+    setTitleVisible:(visible:boolean)=>port.postMessage({...scope(),type:'ui.surface.title',visible}),
     openLauncher:()=>port.postMessage({...scope(),type:'ui.launcher'}),
     capabilities: msg.capabilities,
     command,

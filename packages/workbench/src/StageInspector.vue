@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import {detailKey} from './reader'
+import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { surface } from './surface'
 import {useContext} from './gm-context'
 import { makeTurns } from './stream'
@@ -19,7 +20,9 @@ const props = defineProps<{
   hiddenEar: boolean
 }>()
 const emit = defineEmits<{ close: []; launcher: []; ear: []; modelsClosed:[] }>()
-const { config, current, rows, records, cancel, action, replay, working } = props.desk
+const { config, current, title, reader, cancel, action, replay, working } = props.desk
+const {rows,records,archive,previous,zone:selectedZone,checkpoints,error:readError}=reader
+provide(detailKey,reader.detail)
 const editing = ref(false)
 const settings = props.desk.models
 let opener: 'header' | 'picker' = 'header'
@@ -44,11 +47,11 @@ watch(
 )
 const turns = computed(() =>
   current.value && config.value
-    ? makeTurns(rows.value, records.value, current.value, config.value.vocabulary)
+    ? makeTurns(rows.value, records.value, current.value, config.value.vocabulary).map(t=>
+        archive.value ? {...t,canRetry:false,canFork:false,canReroll:false} : t)
     : [],
 )
-const grouped = computed(()=>groupZones(turns.value,current.value?.activeZone))
-const selectedZone = ref<string>()
+const grouped = computed(()=>groupZones(turns.value,archive.value ? undefined : current.value?.activeZone))
 const inZone = computed(()=>selectedZone.value ? grouped.value.zones.get(selectedZone.value) : undefined)
 type Sheet = {kind:'deck'; round?:number; notes:boolean} | {kind:'detail'; turn:string; face:'raw'|'context'}
 const sheet = ref<Sheet>()
@@ -62,6 +65,7 @@ const pageTitle = computed(()=>sheet.value?.kind==='deck' ? (inZone.value ? '本
 let returnTo:HTMLElement | undefined
 async function openSheet(next:Sheet) {
   returnTo=document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  if (next.kind==='detail' && !await reader.detail(next.turn)) return
   sheet.value=next
   await nextTick()
   sheetBack.value?.focus({preventScroll:true})
@@ -75,23 +79,40 @@ async function closeSheet() {
 }
 
 const backButton = ref<HTMLButtonElement>()
-watch([()=>props.active, ()=>current.value?.mountEpoch, ()=>current.value?.activeZone?.zoneId], ([on,,id])=>{
-  selectedZone.value = on ? id : undefined
-  sheet.value = undefined
-}, {immediate:true})
 const stream = ref<InstanceType<typeof StageStream>>()
+let position:ReturnType<NonNullable<typeof stream.value>['position']>|undefined
+watch(title,visible=>{
+  sheet.value=undefined
+  if (visible) props.desk.closeReader()
+  else void reader.open(current.value?.activeZone?.zoneId)
+},{immediate:true})
+onBeforeUnmount(props.desk.closeReader)
+watch(()=>current.value?.activeZone?.zoneId,id=>{
+  if (!title.value && !archive.value) void reader.select(id)
+  sheet.value=undefined
+  position=undefined
+})
 async function enterZone(id:string, turnId?:string) {
-  selectedZone.value=id
+  position=stream.value?.position()
+  await reader.select(id)
+  if (selectedZone.value!==id) return
   await nextTick()
   backButton.value?.focus({preventScroll:true})
   if (turnId) await stream.value?.jump(turnId)
 }
 async function mainStream() {
   const id=selectedZone.value
-  selectedZone.value=undefined
   sheet.value=undefined
+  await reader.select()
   await nextTick()
+  if (position) await stream.value?.restore(position)
   if (id) document.querySelector<HTMLButtonElement>('[data-zone-card="'+CSS.escape(id)+'"]')?.focus({preventScroll:true})
+}
+function readRun(older?:string) {
+  position=undefined
+  sheet.value=undefined
+  inspecting.value=''
+  void reader.open(undefined,older)
 }
 function returnOneLevel() {
   if (selected.value || editing.value || document.querySelector(':popover-open')) return false
@@ -110,7 +131,7 @@ const activeTurn = computed(() =>
     (t) => t.status === 'running' && t.events.at(-1)?.mountEpoch === current.value?.mountEpoch,
   ),
 )
-const {info,control,manage,sending,error:contextError,scope,reload}=useContext(props.desk,()=>props.active,()=>!!activeTurn.value)
+const {info,control,manage,sending,error:contextError,scope,reload}=useContext(props.desk,()=>props.active && !title.value && !archive.value,()=>!!activeTurn.value)
 const streamTurns = computed(() => inZone.value?.turns ?? grouped.value.main)
 const showingProgress = computed(() => {
   const turn = activeTurn.value
@@ -122,11 +143,17 @@ const allAnchors = ref(false),
   inspecting = ref(''),
   stopping = ref('')
 const auditCall=ref<string>()
-function audit(id:string,call?:string) {auditCall.value=call;inspecting.value=id}
+async function audit(id:string,call?:string) {
+  if (!await reader.detail(id)) return
+  auditCall.value=call
+  inspecting.value=id
+}
 const selected = computed(() => turns.value.find((t) => t.id === inspecting.value))
 watch(
-  () => current.value?.mountEpoch,
+  () => [current.value?.mountEpoch,current.value?.runStart].join('/'),
   () => {
+    sheet.value=undefined
+    position=undefined
     inspecting.value = ''
     stopping.value = ''
   },
@@ -151,10 +178,11 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       :manage-models="!!settings.current.value"
       @settings="openSettings('header')"
       :current="current"
+      :archived="!!archive" :title-screen="title"
       :title="config.vocabulary.title || config.appId"
       :busy="!!activeTurn"
       :audit="!!turns.length"
-      :compact="inZone && !info?.open ? undefined : control" :sending="sending" @compact="manage"
+      :compact="archive || (inZone && !info?.open) ? undefined : control" :sending="sending" @compact="manage"
       :has-deck="!!inZone"
       @deck="openSheet({kind:'deck',notes:false})"
       :hidden-ear="hiddenEar"
@@ -169,23 +197,30 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
     >
       <template v-if="inZone" #location><button ref="backButton" class="icon-action" @click="mainStream" aria-label="返回主区" data-tip="返回主区"><AppIcon name="i-back"/></button><strong class="zone-title">{{ inZone.ref.title }}</strong></template>
     </StageHeader>
+    <div v-if="readError" class="read-controls" role="alert">{{readError}} <button @click="reader.load(true)">重试</button></div>
+    <nav v-if="!sheet && !selectedZone && (previous || archive)" class="read-controls" aria-label="周目记录">
+      <span v-if="archive">往期记录 · 只读</span>
+      <button v-if="previous" @click="readRun(previous)">查看上一周目</button>
+      <button v-if="archive" @click="readRun()">返回当前周目</button>
+    </nav>
     <template v-if="sheet && !editing">
       <header class="sheet-head"><button ref="sheetBack" class="icon-action" :aria-label="'返回'+(inZone?.ref.title ?? '主区')" :data-tip="'返回'+(inZone?.ref.title ?? '主区')" @click="closeSheet"><AppIcon name="i-back"/></button><strong>{{ pageTitle }}</strong><button class="icon-action" aria-label="收起工作台" data-tip="收起工作台" @click="emit('close')"><AppIcon name="i-close"/></button></header>
       <StageDeck v-if="sheet.kind==='deck'" ref="deck" :zone="inZone" :zones="grouped.zones" :current="current"
         :presets="config.vocabulary.presets" :initial-round="sheet.round" :notes="sheet.notes" @debug="audit"/>
       <StageTurnDetails v-else-if="sheet.kind==='detail' && sheetTurn" :key="sheetTurn.id" :turn="sheetTurn" :initial="sheet.face"/>
     </template>
-    <StageStream ref="stream"
+    <div v-if="title" class="title-idle">进入作品后查看本周目记录</div>
+    <StageStream v-else ref="stream"
       v-show="!editing && !sheet"
       :active="active && !editing && !sheet"
-      :key="current.mountEpoch + '/' + (selectedZone ?? '')"
+      :key="[current.mountEpoch,current.runStart,archive,selectedZone].join('/')"
       :branch="current.branchId"
       :turns="streamTurns"
-      :scope="scope" :checkpoints="current.checkpoints" :archives="info?.archives"
+      :scope="scope" :checkpoints="checkpoints" :archives="archive ? undefined : info?.archives"
       :running-id="activeTurn?.id"
       :in-zone="!!inZone"
       :zones="grouped.zones"
-      :active-zone-id="current.activeZone?.zoneId"
+      :active-zone-id="archive ? undefined : current.activeZone?.zoneId"
       :busy="!!activeTurn || !!working"
       :can-configure="!!settings.current.value"
       @retry="replay"
@@ -200,14 +235,14 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
       @debug="audit"
     >
       <template #compaction>
-        <StageCompaction :info="info" :error="contextError" :control="control" :sending="sending"
+        <StageCompaction v-if="!archive" :info="info" :error="contextError" :control="control" :sending="sending"
           @manage="manage" @reload="reload"/>
       </template>
     </StageStream>
     </div>
     <StageStatusBar
       :info="info" :visible="active" :compacting="!inZone && !!info?.job" :sending="sending" @stop-compact="manage"
-      v-if="!editing || activeTurn"
+      v-if="!archive && (!editing || activeTurn)"
       :models="config.modelLabels"
       :center="editing ? undefined : settings"
       @manage="openSettings('picker')"
@@ -225,6 +260,9 @@ const fork = (id: string) => action('fork', { sourceCheckpointId: id })
   </template>
 </template>
 <style scoped>
+.title-idle {margin:auto;padding:24px;color:var(--muted);font:13px/20px var(--sans)}
+.read-controls {display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:5px 20px;font:12px/20px var(--sans);color:var(--muted)}
+.read-controls button:hover {color:var(--fg)}
 .inspector-body {display:flex;flex-direction:column;min-height:0;flex:1}
 .zone-title,.sheet-head strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14px/20px var(--sans);color:var(--fg)}
 .sheet-head {display:flex;flex:none;align-items:center;gap:9px;height:48px;padding:0 12px 0 20px;border-bottom:1px solid var(--line);background:var(--topbar)}

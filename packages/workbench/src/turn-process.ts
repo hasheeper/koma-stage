@@ -23,6 +23,10 @@ export function turnProcess(turn:Turn, inZone:boolean):TraceItem[] {
   if (inZone && turn.zone) {
     const number = turn.zone.zoneTurn
     const seen = new Set<string>()
+    for (const text of turn.floor?.reading?.notes ?? []) {
+      seen.add(text)
+      items.push({type:'note',label:'新增本场场记',round:number,text,seq:0})
+    }
     for (const page of turn.pages) {
       const notes=page.entries ? page.entries.filter(e=>e.marker==='gm_notes').flatMap(e=>e.items ?? []) : page.deck?.injections ?? []
       for (const note of notes) {

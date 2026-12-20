@@ -6,6 +6,8 @@ import AppIcon from './AppIcon.vue'
 import PopoverMenu from './shared/ui/PopoverMenu.vue'
 const props = defineProps<{
   current: Snapshot
+  archived?: boolean
+  titleScreen?: boolean
   title: string
   busy: boolean
   hiddenEar: boolean
@@ -43,7 +45,7 @@ function choose(close: CloseMenu, action: () => void) {
   <header class="ask-head">
     <slot name="location"><StageBrand :busy="busy" compact/></slot>
     <div class="ask-head-actions">
-      <PopoverMenu id="stage-session" label="开局与分支" side="right" compact pointer-focus="menu">
+      <PopoverMenu v-if="!archived" id="stage-session" label="开局与分支" side="right" compact pointer-focus="menu">
         <template #trigger="{open,toggle}">
           <button type="button" class="icon-action" aria-label="当前分支" :data-tip="current.branches.find(branch=>branch.id===current.branchId)?.name ?? '开局与分支'"
             aria-haspopup="menu" :aria-expanded="open" @click="toggle"><AppIcon name="i-branch"/></button>
@@ -71,7 +73,7 @@ function choose(close: CloseMenu, action: () => void) {
             <AppIcon name="i-more" /></button
         ></template>
         <template #default="{ close }">
-          <button class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
+          <button v-if="!titleScreen && (!archived || hasDeck)" class="menu-item deck-menu-item" role="menuitem" @click="choose(close, () => emit('deck'))">
             <AppIcon name="i-layers"/><span>{{ hasDeck ? '本场装配台' : '变量与记忆' }}</span>
           </button>
           <button v-if="compact" class="menu-item" role="menuitem" :disabled="sending || !!compact.disabled"

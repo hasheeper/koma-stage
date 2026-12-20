@@ -5,8 +5,13 @@ import AppIcon from './AppIcon.vue'
 import StageRecapBody from './StageRecapBody.vue'
 import type { AppliedChanges, RecapSource } from './stream'
 
-defineProps<{label:string; recap:Recap; source?:RecapSource; applied?:AppliedChanges; ruleError?:string}>()
+import {useDetail} from './reader'
+const detail=useDetail()
+const props=defineProps<{executionId:string;hasSource?:boolean;label:string; recap:Recap; source?:RecapSource; applied?:AppliedChanges; ruleError?:string}>()
 const raw = ref(false)
+async function toggleSource() {
+  if (raw.value || await detail(props.executionId)) raw.value=!raw.value
+}
 const bodyId = useId()
 const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原始交付结构')
 </script>
@@ -16,8 +21,8 @@ const rawLabel = computed(() => raw.value ? '返回复盘阅读态' : '查看原
     <header class="recap-head">
       <AppIcon name="i-book-open"/>
       <span>{{ label }}</span>
-      <button v-if="source" type="button" class="icon-action raw-toggle" :aria-label="rawLabel" :data-tip="rawLabel"
-        :aria-controls="bodyId" :aria-pressed="raw" @click="raw = !raw">
+      <button v-if="hasSource || source" type="button" class="icon-action raw-toggle" :aria-label="rawLabel" :data-tip="rawLabel"
+        :aria-controls="bodyId" :aria-pressed="raw" @click="toggleSource">
         <AppIcon name="i-code"/>
       </button>
     </header>

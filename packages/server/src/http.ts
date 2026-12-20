@@ -1,3 +1,6 @@
+import {cards,progressEvent} from './reading'
+export type {Card,ReadingRow} from './reading'
+export type AuditFloor=ReturnType<Ledger<unknown>['history']>[number]
 import {presentRecaps} from './recap-display'
 import {loreLibrary} from './lore-library'
 import { probe, discovery, settingsInput, SettingsError } from './settings-contract'
@@ -6,7 +9,7 @@ import { Hono, type Context } from 'hono'
 import { validator } from 'hono/validator'
 import { streamSSE } from 'hono/streaming'
 import {
-  folioRequest, command, identity, publicActivitySpec, sameMount, z,
+  folioRequest, replayRequest, command, identity, publicActivitySpec, sameMount, z,
   type Manifest, type Snapshot, type Receipt, type Identity, type SurfaceActivity, type ExecutionEvent,
 } from '@koma/protocol'
 import { Ledger, Rejected, saveTarget } from './ledger'
@@ -16,6 +19,8 @@ const named=z.object({name:z.string().trim().min(1).max(64)})
 const slotChange=folioRequest.pick({slot:true,version:true,note:true,expectedCheckpointId:true})
   .extend({operation:z.enum(['save','note','delete'])})
 const lookupBody = identity.extend({ sourceBranchId: z.string(), clientRequestId: z.string() })
+const detailBody=identity.extend({previous:z.string().min(1).optional()})
+const readingBody=detailBody.extend({zoneId:z.string().min(1).optional(),floorIds:z.array(z.string().min(1)).min(1).optional()})
 const inspectionBody = identity.extend({ checkpointId: z.string().min(1) })
 const contextAction=inspectionBody.extend({action:z.enum(['start','schedule','cancel','stop']),jobId:z.uuid().optional()})
 const archiveBody=inspectionBody.extend({cut:z.string().min(1),number:z.int().positive().optional()})
@@ -78,6 +83,12 @@ export function api<S>(
     c.header('Cache-Control','no-store')
     if (!inspector || input.sessionId !== session(c)) throw new Rejected('INVALID_ACTION')
     return input
+  }
+  async function read(scope:z.infer<typeof readingBody>,signal:AbortSignal) {
+    const {rows,...meta}=ledger.reading(scope,scope)
+    const projected=await presentRecaps(rows,loadRecapRules,signal)
+    const chronological=projected.reverse()
+    return {...meta,cards:scope.zoneId ? chronological : cards(ledger.db,chronological)}
   }
   const point = validator('json',(raw,c)=>inspect(inspectionBody.parse(raw),c))
   const subscribers = new Set<(s: Snapshot, receipt?: Receipt) => void>()
@@ -190,9 +201,26 @@ export function api<S>(
       if(content===undefined) return c.json({message:'此版本的公开设定未载入'},404)
       return c.json({content},200)
     })
+    .post('/api/replay',validator('json',raw=>replayRequest.parse(raw)),c=>{
+      const request=c.req.valid('json')
+      if (request.sessionId!==session(c)) throw new Rejected('MOUNT_STALE')
+      return c.json({replay:ledger.readReplay(request,request.expectedCheckpointId,request.replayId)})
+    })
     .get('/api/view', (c) => c.json(ledger.view(session(c))))
-    .get('/api/executions', (c) => c.json(inspector ? ledger.executions(session(c),c.req.query('branchId') ?? ledger.view(session(c)).branchId) : []))
-    .get('/api/history', async (c) => c.json(inspector ? await presentRecaps(ledger.history(session(c)),loadRecapRules,c.req.raw.signal) : []))
+    .post('/api/executions/:id/input',validator('json',(raw,c)=>inspect(identity.parse(raw),c)),c=>
+      c.json(ledger.retryInput(c.req.valid('json'),c.req.param('id'))))
+    .post('/api/executions/:id/detail',validator('json',(raw,c)=>inspect(detailBody.parse(raw),c)),c=>{
+      const scope=c.req.valid('json')
+      return c.json(ledger.executionDetail(scope,c.req.param('id'),scope.previous))
+    })
+    .get('/api/history',async c=>{
+      c.header('Cache-Control','no-store')
+      if (!inspector) return c.json([])
+      const {scope}=ledger.connection(session(c))
+      return c.json((await read(scope,c.req.raw.signal)).cards)
+    })
+    .post('/api/history',validator('json',(raw,c)=>inspect(readingBody.parse(raw),c)),async c=>
+      c.json(await read(c.req.valid('json'),c.req.raw.signal)))
     .post(
       '/api/mount',
       validator('json', (raw) => mountBody.parse(raw)),
@@ -202,7 +230,7 @@ export function api<S>(
           throw new Rejected('INVALID_ACTION')
         const s=ledger.mount(id,mountId,undefined,target)
         publish(s)
-        return c.json({...s,entryIntent:resume && s.checkpoints.length>1 ? 'resume' as const : 'title' as const})
+        return c.json({...s,entryIntent:resume && (s.checkpointCount ?? s.checkpoints.length)>1 ? 'resume' as const : 'title' as const})
       },
     )
     .post(
@@ -254,7 +282,9 @@ export function api<S>(
         }
         const unsubscribePending = ledger.onPendingFailure(pendingFailed)
         const execution = (event: ExecutionEvent) => {
-          if (event.sessionId === sessionId) void stream.writeSSE({event:'execution',data:JSON.stringify(event)}).catch(finish)
+          if (event.sessionId !== sessionId) return
+          const progress=progressEvent(event)
+          if (progress) void stream.writeSSE({event:'execution',data:JSON.stringify(progress)}).catch(finish)
         }
         const sendActivity = (message: SurfaceActivity) => {
           if (mount && sameMount(mount, message)) void stream.writeSSE({event:'activity',data:JSON.stringify(message)}).catch(finish)
@@ -272,9 +302,16 @@ export function api<S>(
         subscribers.add(send)
         stream.onAbort(finish)
         try {
-          const snapshot=ledger.view(sessionId)
-          send(snapshot)
-          const pending=ledger.pendingFailure(snapshot)
+          // The mounted client already has the view returned by the handshake.
+          // Other SSE consumers still receive the original view-first stream.
+          const mounted=c.req.query('mounted')
+          if (mounted) {
+            const {scope,revision,progress}=ledger.connection(sessionId)
+            mount=scope
+            if (mounted!==scope.mountId || String(revision)!==c.req.query('revision')) send(ledger.view(sessionId))
+            void stream.writeSSE({event:'progress',data:JSON.stringify(inspector ? progress : [])}).catch(finish)
+          } else send(ledger.view(sessionId))
+          const pending=mount && ledger.pendingFailure(mount)
           if (pending) pendingFailed(pending.scope,pending.decisionId,pending.executionId)
           await ended
         } finally {

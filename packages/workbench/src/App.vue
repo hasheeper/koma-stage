@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
     <i :class="{ busy }"></i>{{ active }}
   </button>
   <dialog ref="panel" class="panel" tabindex="-1" aria-label="观测工作台" @cancel.prevent="backOrClose">
-    <StageInspector
+    <StageInspector v-if="open && ready"
       ref="inspector"
       :desk="desk"
       :active="open"
