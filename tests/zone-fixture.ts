@@ -9,13 +9,12 @@ import { currentTask, mockModels, response } from '../packages/server/src/model-
 export const windowLine = '听听看，窗上的雨和杯沿是不是一个声音？'
 export const windowNote = '窗上有雨。露缇可以用指尖轻叩杯沿，听两种声音的间隔。'
 export const forkLine = '把灯挪近，看看手心。'
-const draft = '<beat speaker="lutie"><text>杯子只响了一下。雨还在响。</text>'
 const choices = '<choices>[{"label":"再听一会","hint":"留意窗边的声音"}]</choices>'
 export const adopted = '<beat speaker="inner"><text>她把勺子放回碟边，等那一点颤音散尽。</text></beat>\n' +
   '<beat speaker="lutie"><text>杯子只响了一下。雨还在响。</text><cue expr="curious" body="peek"/></beat>\n' + choices
 export const prefill='<planning>\n'
 const continuation='杯与雨的声音。</planning>\n'
-export const initialDraft = '  <planning>'+continuation+draft
+export const initialDraft = '  <planning>'+continuation+adopted.replace('</beat>','')
 const opening = '<beat speaker="inner"><text>浅杯里的光停在桌边。露缇伸手，在那圈亮纹前面搭了一扇小门。</text></beat>\n' +
   '<beat speaker="lutie"><text>你把杯子往前推一点。它会从这里过去吗？</text><cue expr="curious"/></beat>\n' + choices
 const ask = (toolName:string,args:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(args)}])

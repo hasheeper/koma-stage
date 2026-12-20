@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
+  failureKind,
   receipt,
   type Command,
   type Json,
@@ -13,7 +14,12 @@ import {
 import { canonical, hash, transaction } from './database'
 import {AgentRecovery, checkProgress, type Progress} from './recovery'
 
-export type Ticket = { command: Command; executionId: string; attempt:number; followup?:Command['recovery']; player?: PlayerMessage }
+export type Ticket = { command: Command; executionId: string; attempt:number; followup?:Command['recovery']; player?: PlayerMessage; rerollFrom?:string }
+export function requestFingerprint(c:Pick<Command,'action'|'payload'|'expectedCheckpointId'>,rerollFrom?:string) {
+  const parts=[c.action,c.payload,c.expectedCheckpointId]
+  if (rerollFrom) parts.push(rerollFrom)
+  return hash(canonical(parts))
+}
 type Scope = Pick<Command, 'sessionId' | 'branchId' | 'mountId' | 'mountEpoch' | 'clientRequestId'>
 export class Journal {
   readonly observers = new Set<(event: ExecutionEvent) => void>()
@@ -41,6 +47,11 @@ export class Journal {
     const row=this.db.prepare(`SELECT r.attempt,e.clientRequestId,json_extract(r.progress,'$.phase') phase
       FROM execution_recovery r JOIN executions e ON r.executionId=e.id WHERE r.executionId=?`).get(executionId)
     if (row) return {executionId,clientRequestId:String(row.clientRequestId),attempt:Number(row.attempt),phase:row.phase as RecoveryPoint['phase']}
+  }
+  failureInfo(executionId:string) {
+    const last=this.db.prepare(`SELECT json_extract(data,'$.kind') kind FROM execution_events
+      WHERE executionId=? AND kind IN ('failed','cancelled') ORDER BY seq DESC LIMIT 1`).get(executionId)
+    return {executionId,kind:failureKind.safeParse(last?.kind).data,recovery:this.recovery(executionId)}
   }
   progress(ticket:Ticket):Progress | undefined {
     const row=this.db.prepare('SELECT progress FROM execution_recovery WHERE executionId=? AND attempt=?')
@@ -97,9 +108,15 @@ export class Journal {
       }
     }
   }
-  begin(c: Command, reject: (reason: 'REQUEST_CONFLICT' | 'UNAVAILABLE') => never, modelSettings?:Json, describePlayer?: () => PlayerMessage | undefined, settlementFor?:string): Ticket | Receipt {
+  begin(c: Command, reject: (reason: 'REQUEST_CONFLICT' | 'UNAVAILABLE') => never, options:{
+    modelSettings?:Json
+    describePlayer?: () => PlayerMessage | undefined
+    settlementFor?:string
+    rerollFrom?:string
+  }): Ticket | Receipt {
+    const {modelSettings,describePlayer,settlementFor,rerollFrom}=options
     const result = transaction(this.db, () => {
-      const fp = hash(canonical([c.action, c.payload, c.expectedCheckpointId]))
+      const fp = requestFingerprint(c,rerollFrom)
       const prev = this.db
         .prepare('SELECT * FROM executions WHERE sessionId=? AND branchId=? AND clientRequestId=?')
         .get(c.sessionId, c.branchId, c.clientRequestId)
@@ -122,6 +139,7 @@ export class Journal {
         player: player ?? null,
         ...(c.recovery && {recovery:c.recovery}),
         ...(settlementFor && {settlementFor}),
+        ...(rerollFrom && {rerollFrom}),
         action: c.action,
         payload: c.payload,
         expectedCheckpointId: c.expectedCheckpointId,
@@ -140,7 +158,7 @@ export class Journal {
     })
     if ('replayed' in result) return result
     this.publish(result)
-    return { command: c, executionId: result.executionId, attempt:result.seq, player: (result.data as {player?: PlayerMessage}).player }
+    return { command: c, executionId: result.executionId, attempt:result.seq, rerollFrom, player: (result.data as {player?: PlayerMessage}).player }
   }
   event(t: Ticket, kind: EventKind, data: Json) {
     const event = this.append(t.command, t.executionId, kind, data)
@@ -177,9 +195,18 @@ export class Journal {
   list(sessionId: string, branchId: string) {
     return this.db
       .prepare(
-        'SELECT id,status,clientRequestId FROM executions WHERE sessionId=? AND (branchId=? OR id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?)) ORDER BY rowid',
+        `WITH RECURSIVE path(id) AS (
+          SELECT head FROM branches WHERE id=?
+          UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL
+        )
+        SELECT e.id,e.status,e.clientRequestId FROM executions e
+        JOIN execution_events first ON first.executionId=e.id AND first.seq=1
+        WHERE e.sessionId=? AND (e.branchId=? OR e.id IN (SELECT executionId FROM branch_public_reads WHERE branchId=?))
+          AND CASE WHEN e.status='done' THEN json_extract(e.receipt,'$.checkpointId')
+                   ELSE json_extract(first.data,'$.expectedCheckpointId') END IN path
+        ORDER BY e.rowid`,
       )
-      .all(sessionId, branchId, branchId)
+      .all(branchId, sessionId, branchId, branchId)
       .map((r) => ({
         id: String(r.id),
         status: String(r.status),

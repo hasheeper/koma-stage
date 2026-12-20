@@ -328,6 +328,6 @@ code {
 .stage-prompt input {display:block;width:100%;padding:8px 10px;color:var(--fg);background:var(--field);
   border:1px solid var(--line-2);border-radius:6px;font:inherit;margin-top:16px;outline:none}
 .stage-prompt input:focus {border-color:var(--stage-marker);background:var(--field-focus)}
-.stage-prompt footer {display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.stage-prompt footer {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:22px}
 .stage-prompt footer button {padding:5px 14px;border-radius:6px;background:var(--hover)}
 .stage-prompt footer button.danger {color:var(--err)}

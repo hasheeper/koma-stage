@@ -134,7 +134,7 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
     await issue('claimInstrument',{id:'ether_tuning_fork'})
     const old=ledger.readFolio('local').slots.find(s=>s.id==='slot-3')!
     const target={branchId:old.branchId,expectedHead:archive.checkpointId,checkpointId:old.checkpointId,slot:old.id,version:old.version}
-    const fork=ledger.mount('local','launcher',undefined,target)
+    const fork=ledger.mount('local','launcher',undefined,{...target,fork:true})
     expect(fork.branchId).not.toBe(archive.branchId)
     expect(fork.checkpointId).toBe(old.checkpointId)
     expect(game().profile.cabinet).toHaveLength(0)

@@ -86,7 +86,7 @@ async function fixture(write: () => Promise<string>, options: {
       writerCalls++
       expect(args.tools?.length ?? 0).toBe(0)
       expect(args.stopSequences).toBeUndefined()
-      expect(JSON.stringify(args.prompt)).toContain(text)
+      if (!String(args.prompt[0].content).startsWith('仅修复以下原文')) expect(JSON.stringify(args.prompt)).toContain(text)
       expect(JSON.stringify(args.prompt)).not.toMatch(/叙事调度与状态协调原则|Lutie 导演运行手册|tool-result|先查杯边的光|<tool_call|<tool_result/)
       return response([{ type: 'text', text: await write() }])
     },
@@ -128,6 +128,41 @@ const textWriter = '<tool_call name="run_writer">{"presetId":"continue","mode":"
 const textLookup = '<tool_call name="inspect_stars">{"names":["光"]}</tool_call>'
 const textReply = (text: string) => response([{ type: 'text', text }])
 
+it.each([
+  ['Error 429: {"error":{"code":429,"message":"Request rate limit exceeded"}}','rate_limit'],
+  ['{"error":{"message":"rate limit exceeded","code":"request_rate_limit_exceeded"}}','rate_limit'],
+  ['HTTP 503: upstream unavailable','provider'],
+  ['<planning>还没写完。</planning>','generation'],
+  ['','generation'],
+] as const)('Writer 缺少可用正文时直接报告 %s，不修复也不落盘', async (bad,kind) => {
+  const f=await fixture(async()=>bad)
+  const res=await f.submit()
+  expect(res.status).toBe(500)
+  const failure=await res.json()
+  expect(failure).toMatchObject({kind,recovery:{phase:'writer'}})
+  expect(f.calls()).toEqual([2,1])
+  const events=f.ledger.journal.events(failure.executionId)
+  expect(events.some(e=>e.kind==='format_error')).toBe(false)
+  expect(f.ledger.view('test').checkpointId).toBe(f.view.checkpointId)
+  expect(f.ledger.history('test')).toHaveLength(0)
+})
+
+it('格式修复擅改原句时拒交，重试只重发原始 Writer 请求',async()=>{
+  const drafts=[raw.replace('</beat>',''),raw.replace('它在抖。','它变成了一棵树。'),raw.replace('它在抖。','上面写着 429 吗？')]
+  const f=await fixture(async()=>drafts.shift()!)
+  const failed=await (await f.submit()).json()
+  expect(failed).toMatchObject({kind:'format',recovery:{phase:'writer'}})
+  expect(f.calls()).toEqual([2,2])
+  expect(f.ledger.history('test')).toHaveLength(0)
+  await f.ledger.replayExecution(f.cmd,failed.executionId,'resume')
+  expect(f.calls()).toEqual([2,3])
+  const requests=f.ledger.journal.events(failed.executionId)
+    .filter(e=>e.kind==='writer_request').map(e=>e.data as {role:string;messages:unknown})
+  expect(requests.map(r=>r.role)).toEqual(['writer','repair','writer'])
+  expect(requests[2].messages).toEqual(requests[0].messages)
+  expect(f.ledger.history('test')).toHaveLength(1)
+})
+
 it('文本工具隔离思考块，只执行和回写第一项，吞尾闭合后委派一次 Writer', async () => {
   const lookup = '<tool_call name="inspect_stars">```json\n{"names":["光",],}\n```</tool_call>'
   const original = '<think>' + textLookup + '</think><thinking>' + textWriter + '</tool_call></thinking>'
@@ -168,7 +203,6 @@ it.each([
   ['Zod 错误', '<tool_call name="run_writer">{"mode":"bad"}</tool_call>'],
   ['未获准工具', '<tool_call name="advance_season">{}</tool_call>'],
   ['未闭合思考', '<think>' + textWriter + '</tool_call>'],
-  ['空回', ''],
 ])('文本工具遇到%s在同一轮内回灌一次后成功', async (_, invalid) => {
   const f = await fixture(async () => raw, {
     toolTransport: 'text_compat',
@@ -187,13 +221,13 @@ it.each([
   expect(f.calls()).toEqual([2, 1])
 })
 
-it('文本工具自修失败即退出，截断或非法参数不执行也不推进检查点', async () => {
+it('文本工具遇到输出上限立刻退出，截断内容不当作参数回灌', async () => {
   const f = await fixture(async () => raw, {
     toolTransport: 'text_compat',
     gm: () => ({ ...textReply(textWriter), finishReason: {unified:'length',raw:'length'} }),
   })
   await expect(f.ledger.execute(f.cmd)).rejects.toThrow('截断')
-  expect(f.calls()).toEqual([2, 0])
+  expect(f.calls()).toEqual([1, 0])
   expect(f.ledger.view('test').checkpointId).toBe(f.view.checkpointId)
   expect(f.ledger.history('test')).toHaveLength(0)
 })

@@ -37,9 +37,10 @@ const sceneProposal = {
 let settlementGate: Promise<void> | undefined
 let releaseSettlement: (()=>void) | undefined
 let whisperAttempts=0
-let declineFarewell=false, declineSettlement=false, declineFree=false
+let declineFarewell=false, declineSettlement=false, declineFree=false, declineOpening=false
 let farewellGate: Promise<void> | undefined
 let releaseFarewell: (()=>void) | undefined
+let releaseGreeting: (()=>void) | undefined
 function rejectProvider(res:ServerResponse, status:number, message:string, code?:string) {
   res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify({error:{message,code,type:'invalid_request_error'}}))
 }
@@ -62,11 +63,11 @@ const provider=createServer(async (req,res)=>{
   if(request.model==='fast' || currentInput.includes('本轮指定 whisper')) {
     whisperAttempts++
     if(whisperAttempts===1) return rejectProvider(res,429,rateLimit)
-    content=whisperAttempts===2?'这一句缺了标签':'<lutie>手心有一点暖。</lutie><cue/>'
+    content=whisperAttempts===2?'<lutie>手心有一点暖。':'<lutie>手心有一点暖。</lutie><cue/>'
   } else if(request.model==='gm') {
     const {event}=JSON.parse(currentInput)
     if(event.action==='openScene') {
-      await pause(300)
+      if (!declineOpening) await pause(300)
       if(request.reasoning_effort!=='none') return rejectProvider(res,400,"Function tools with reasoning_effort are not supported in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.")
     }
     const mode=event.action==='openScene'?'opening':'continue'
@@ -83,9 +84,13 @@ const provider=createServer(async (req,res)=>{
       toolCalls=[{id:crypto.randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}]
     }
   }
+  else if(declineOpening && currentInput.includes('本轮指定 opening')) {
+    declineOpening=false
+    return rejectProvider(res,429,rateLimit)
+  }
   else if(declineFree && currentInput.includes('今天回去吧')) {
     declineFree=false
-    return rejectProvider(res,503,'The selected relay has no available keys.','no_keys')
+    content='Error 429: '+JSON.stringify({error:{code:429,message:rateLimit,type:'request_rate_limit_exceeded'}})
   }
   else if(currentInput.includes('本轮指定 close')) {
     await farewellGate
@@ -180,14 +185,11 @@ async function runTurn(action:string,trigger:()=>Promise<void>) {
     const body=captures.findLast(c=>c.model===model && c.messages.some(m=>m.content.includes('本轮指定 '+expected)))
     assert.ok(body)
     assert.equal(body.messages[0].role,'system')
-    const inputIndex=expected==='whisper' ? -1 : -2
-    const input=body.messages.at(inputIndex)
+    const input=body.messages.at(-1)
     assert.equal(input?.role,'user')
     assert.ok(input.content.includes('本轮指定 '+expected))
     if(expected!=='whisper') {
-      const postHistory=body.messages.at(-1)
-      assert.equal(postHistory?.role,'system')
-      assert.ok(postHistory.content.includes('<think_format>'))
+      assert.ok(body.messages.some(m=>m.role==='system' && m.content.includes('<think_format>')))
     }
     assert.equal('tools' in body,false)
   }
@@ -214,13 +216,22 @@ async function retryLimitedTurn(action:string,trigger:()=>Promise<void>,beforeRe
   const before=captures.filter(c=>c.model===model).length
   const failed=await sendAndWait(action,trigger,500)
   await retryButton.waitFor()
+  assert.equal((await failed.json()).kind,'rate_limit')
+  assert.match(await f.locator('#confirmNote').innerText(),/429/)
+  assert.equal(await f.getByRole('button',{name:'继续',exact:true}).count(),0)
   assert.equal(current().checkpointId,head)
   assert.equal(captures.filter(c=>c.model===model).length,before+1)
   const {clientRequestId,payload}=failed.request().postDataJSON()
+  const gmCalls=captures.filter(c=>c.model==='gm').length
+  const previous=captures.at(-1)!
   await beforeRetry?.()
   const result=await runTurn(action,()=>retryButton.click())
   const floor=ledger.history('local').find(row=>row.checkpointId===current().checkpointId)!
-  assert.notEqual(floor.receipt.clientRequestId,clientRequestId)
+  if (action==='respondScene') {
+    assert.equal(floor.receipt.clientRequestId,clientRequestId)
+    assert.equal(captures.filter(c=>c.model==='gm').length,gmCalls)
+    assert.deepEqual(captures.at(-1)!.messages,previous.messages)
+  } else assert.notEqual(floor.receipt.clientRequestId,clientRequestId)
   assert.deepEqual(floor.input,payload)
   return result
 }
@@ -241,13 +252,7 @@ try {
     await open.click()
     const turn=page.getByRole('region',{name:'主区导演流'}).locator('[data-checkpoint-id="'+original.checkpointId+'"]')
     await turn.hover()
-    const [replay]=await Promise.all([
-      page.waitForResponse(r=>r.url().endsWith('/replay') && r.request().postDataJSON().operation==='reroll'),
-      turn.getByRole('button',{name:'重演本轮'}).click({timeout:6000}),
-    ])
-    assert.equal(replay.status(),200)
-    assert.notEqual(current().branchId,original.branchId)
-    assert.equal(db.prepare('SELECT head FROM branches WHERE id=?').get(original.branchId)?.head,original.checkpointId)
+    assert.equal(await turn.getByRole('button',{name:/重演本轮|重新生成/}).count(),0)
     assert.equal(read().whispersThisSlice?.length,1)
     await f.locator('#dialog[data-whisper="responding"]').waitFor()
     await page.getByRole('button',{name:'收起工作台'}).click()
@@ -278,6 +283,53 @@ try {
   assert.deepEqual(await unexpectedPrelude.jsonValue(),{text:''})
   await unexpectedPrelude.dispose()
   if(!live) assert.deepEqual(captures.filter(c=>c.model==='gm').map(c=>c.reasoning_effort),[undefined,'none'])
+  if (!live) {
+    const original=current(),hyd=read().vitals.hyd
+    await page.getByRole('button',{name:'打开观测工作台'}).click()
+    const turn=page.getByRole('region',{name:'场景子区'}).locator('[data-checkpoint-id="'+original.checkpointId+'"]')
+    await turn.hover()
+    const [replay]=await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith('/replay') && r.request().postDataJSON().operation==='reroll'),
+      turn.getByRole('button',{name:'重新生成第一幕'}).click({timeout:6000}),
+    ])
+    assert.equal(replay.status(),200)
+    assert.equal(current().branchId,original.branchId)
+    assert.deepEqual(current().branches,original.branches)
+    assert.notEqual(current().checkpointId,original.checkpointId)
+    assert.deepEqual(current().checkpoints.slice(1),original.checkpoints.slice(1))
+    await f.locator('#whisper').filter({hasText:opening.beats[0]}).waitFor()
+    assert.equal(read().vitals.hyd,hyd)
+    // The inherited opening has a floor but no local execution in this branch.
+    const inherited=page.getByRole('region',{name:'场景子区'}).locator('[data-checkpoint-id="'+current().checkpointId+'"]')
+    await inherited.hover()
+    await sendAndWait('fork',()=>inherited.getByRole('button',{name:'从此处分叉'}).click())
+    await inherited.hover()
+    const preserved=current()
+    declineOpening=true
+    const [failed]=await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith('/replay') && r.request().postDataJSON().operation==='reroll'),
+      inherited.getByRole('button',{name:'重新生成第一幕'}).click(),
+    ])
+    assert.equal((await failed.json()).kind,'rate_limit')
+    await page.getByRole('button',{name:'重试本轮'}).waitFor()
+    assert.deepEqual(current(),preserved)
+    assert.equal(await retryButton.isVisible(),false)
+    assert.equal(commands.filter(x=>x==='openScene').length,1)
+    const prompt=captures.at(-1)!.messages, before=captures.length
+    const [retried]=await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith('/replay') && r.request().postDataJSON().operation==='resume'),
+      page.getByRole('button',{name:'重试本轮'}).click(),
+    ])
+    assert.equal(retried.status(),200)
+    assert.equal(current().branchId,preserved.branchId)
+    assert.deepEqual(current().branches,preserved.branches)
+    assert.notEqual(current().checkpointId,preserved.checkpointId)
+    assert.equal(captures.length,before+1)
+    assert.deepEqual(captures.at(-1)!.messages,prompt)
+    assert.equal(read().vitals.hyd,hyd)
+    await page.getByRole('button',{name:'收起工作台'}).click()
+    await f.locator('#whisper').filter({hasText:opening.beats[0]}).waitFor()
+  }
   const p1=current(), costs=read().vitals.hyd, before=count(), sent=commands.length
   assert.equal(read().turn!.presentedItemId,carried.id)
   assert.equal(read().turn!.beat,read().turn!.script!.beats.length-1)
@@ -454,11 +506,37 @@ try {
   await page.screenshot({path:join(out,'dining-journal.png')})
   await f.locator('#ledgerEnter').click()
   await f.locator('#stage[data-mode="web"]').waitFor()
+  const greeting=new Promise<void>(resolve=>{releaseGreeting=resolve})
+  let delivered:Promise<import('playwright').Response>|undefined
+  if (!live) {
+    // Hold the host request after the surface sent it, then dismiss playback
+    // and immediately end the season, as in observation 7.
+    await page.route('**/api/command',async route=>{
+      if (route.request().postDataJSON().action==='greetWhisper') await greeting
+      await route.continue()
+    })
+    const sent=page.waitForRequest(r=>r.url().endsWith('/api/command') && r.postDataJSON()?.action==='greetWhisper')
+    delivered=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action==='greetWhisper')
+    await frame.evaluate(()=>{
+      const lutie=(window as any).Lutie
+      lutie.Web.close()
+      void lutie.requestProactiveWhisper('after_scene',{force:true})
+    })
+    assert.equal((await sent).postDataJSON().payload.reason,'after_scene')
+    await frame.evaluate(()=>(window as any).Lutie.Web.open())
+  }
   const needsConfirm=read().inspiration>0
   const finished=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action==='finishSceneSeason')
   await f.locator('.web__finish').click()
   if(needsConfirm) await f.locator('#actionConfirm [data-answer="accept"]').click()
   await f.locator('#agentPresence').getByRole('heading',{name:'正在整理本季星图'}).waitFor()
+  if (delivered) {
+    assert.equal(commands.filter(x=>x==='finishSceneSeason').length,0)
+    releaseGreeting!()
+    const {receipt}=await (await delivered).json()
+    assert.equal((await finished).request().postDataJSON().expectedCheckpointId,receipt.checkpointId)
+    assert.equal(commands.filter(x=>x==='finishSceneSeason').length,1)
+  }
   assert.equal((await finished).status(),200)
   await page.getByRole('button',{name:'打开观测工作台'}).click()
   await verifyPublicFloors(true)
@@ -468,7 +546,7 @@ try {
   assert.equal(commands.filter(x=>x==='openScene').length,1)
   if (!live) {
     const textGM = captures.filter(c => c.model === 'gm' && c.stop?.[0] === '</tool_call>')
-    assert.ok(textGM.some(c => c.messages.at(-1)?.content.includes('今天回去吧')))
+    assert.equal(textGM.some(c => c.messages.at(-1)?.content.includes('今天回去吧')),false)
     const actions = textGM.map(c => JSON.parse(c.messages.at(-1)!.content).event.action)
     assert.ok(actions.includes('commit_scene_settlement'))
     assert.ok(actions.includes('finishSceneSeason'))
@@ -478,7 +556,11 @@ try {
     const added=JSON.parse(season.at(-1)!.content)
     assert.equal(added.context.本场,undefined)
     assert.equal(added.context.世界书,undefined)
-    assert.ok(added.records.every((r:{performance?:unknown})=>!r.performance))
+    // Settlement already covers the room. Only the later greeting belongs
+    // in the new performance delta.
+    const performed=added.records.filter((r:{performance?:unknown})=>r.performance)
+    assert.deepEqual(performed.map((r:{action:string})=>r.action),['greetWhisper'])
+    assert.match(JSON.stringify(performed[0].performance),/手心有一点暖/)
     assert.ok(textGM.every(c => !c.tools && !c.tool_choice))
     assert.ok(captures.filter(c => c.model !== 'gm').every(c => !c.tools && !c.stop))
   }
@@ -517,6 +599,7 @@ try {
   if (!page.isClosed()) await page.screenshot({path:join(out,'failure.png'),timeout:3000}).catch(()=>{})
   throw e
 } finally {
+  releaseGreeting?.()
   releaseFarewell?.();releaseSettlement?.();await browser.close();site.hostServer.close();site.surfaceServer?.close();if(provider.listening)provider.close();db.close()
   await rm(tmp,{recursive:true,force:true})
 }

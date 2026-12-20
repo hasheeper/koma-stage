@@ -21,6 +21,7 @@ import {
 import {loreLibrary,snapshotLore} from './lore-library'
 import {applyPresetRules} from './preset-rules'
 import { errorDetail, wire, type Emit, type ModelAccess } from './models'
+import {checkProviderText, ModelFailure} from './model-failure'
 import { canonical } from './database'
 import { gmCatalog, gmSystem } from './gm-catalog'
 import { contextDelta, directoryDelta, replay, type Line, type GMTurn } from './timeline'
@@ -120,7 +121,7 @@ export async function runAgent<S>(
     const history=preset.history.map((h,i)=>({...h,content:historyTexts[i]}))
     const profile=spec.generationProfileRef ?? call.presetId
     const query=preset.askGM && {mode:preset.askGM,prefill:spec.assistantPrefill ?? ''}
-    const first=progress.responseSeq ? undefined : models?.('writer',profile,writerSignal,emit,budget,toolCallId,query)
+    const first=models?.('writer',profile,writerSignal,emit,budget,toolCallId,query)
     if (first) {
       checkProgress(!progress.questionSeq || progress.protocol===first.protocol)
       progress.protocol=first.protocol
@@ -133,8 +134,12 @@ export async function runAgent<S>(
       {role:'system',content:'仅修复以下原文的格式，保存原句。'+preset.format},
       {role:'user',content:JSON.stringify({original:fullRaw,issue})},
     ]
-    let cached=progress.responseSeq ? recovery?.response(progress.responseSeq) : undefined
-    let original=progress.originalSeq ? recovery?.response(progress.originalSeq).fullRaw : undefined
+    // Only validated GM work survives a failed attempt. Never feed an old
+    // draft, diagnostic or repair response back into a new Writer request.
+    let original:string|undefined
+    let source:readonly string[]|undefined
+    let contextSeq:number|undefined
+    const repairSeqs:number[]=[]
     let messages=compiled.messages
     async function verify(question:string) {
       if (!models) throw Error('查证需要绑定 GM')
@@ -156,7 +161,10 @@ export async function runAgent<S>(
         })
         const result=await generateText({...options,system:verificationInstruction,prompt:request})
         writerSignal.throwIfAborted()
-        const {note,sources}=verification(result.text,candidates.length)
+        let verdict
+        try { verdict=verification(result.text,candidates.length) }
+        catch(error) { throw new ModelFailure('tool_format',errorDetail(error).message) }
+        const {note,sources}=verdict
         checked={note,ids:sources.map(n=>candidates[n-1].id),candidatesHash}
         const data=wire({...checked,role:'verification',toolCallId,questionSeq:progress.questionSeq,usage:result.usage})
         if (recovery) recovery.save('writer_response',data,seq=>{
@@ -180,89 +188,77 @@ export async function runAgent<S>(
       checkProgress(question)
       await verify(question)
     }
-    if (cached && progress.issue) {
-      messages=repairMessages(cached.fullRaw,progress.issue)
-      cached=undefined
-    }
-    const {repairSeqs}=progress
     for (;;) {
       writerSignal.throwIfAborted()
-      let text:string, fullRaw:string
-      if (cached) {
-        text=cached.returnedText
-        fullRaw=cached.fullRaw
-        cached=undefined
-      } else {
-        const role=original===undefined ? 'writer' : 'repair'
-        const prefill=role==='writer' && spec.assistantPrefill ? spec.assistantPrefill : ''
-        const settings=role==='writer' && !progress.rewriteHash ? first : models?.(role,profile,writerSignal,emit,budget,toolCallId)
-        const request=wire({role,toolCallId,presetId:spec.presetId,codecRef:spec.codecRef,protocol:settings?.protocol,mergePolicy:role==='writer'?mergePolicy:'none',
-          prefill,messages,...(role==='writer' && {entries:compiled.entries,...lore,historyRecall,memoryUsage:preset.memoryUsage,
-            memorySources:preset.sources,verificationSeq:progress.verificationSeq}),
-          ...(role==='writer' && mapped && {roleMapping:'Google · 后置 system 按原位转为 user，相邻 user 合并'})})
-        const remember=(seq:number)=>{
-          if(role==='writer') progress.contextSeq=seq
-          else repairSeqs.push(seq)
-        }
-        let seq:number|void
-        if (recovery && (role==='repair' || policy.lane==='agent' || progress.questionSeq)) seq=recovery.save('writer_request',request,seq=>{
-          remember(seq)
-          recovery.point.writer=progress
-          recovery.point.phase=role==='repair' ? 'repair' : 'writer'
-        })
-        else {
-          seq=emit('writer_request',request)
-          if (typeof seq==='number') remember(seq)
-        }
-        if(settings) {
-          const {protocol:_,...options}=settings
-          text=(await generateText({...options,messages,allowSystemInMessages:true})).text
-        } else {
-          if(preset.demoRaw===undefined) throw Error('此预设缺少演示样本')
-          text=preset.demoRaw
-          budget.left=0
-          emit('model_start',wire({source:'demo',role,toolCallId,messages}))
-          emit('model_response',wire({source:'demo',role,toolCallId,content:[{type:'text',text}]}))
-        }
-        writerSignal.throwIfAborted()
-        fullRaw=restoreWriterText(text,prefill)
-        const question=writerQuestion(fullRaw,role==='writer' && !progress.rewriteHash ? preset.askGM : undefined)
-        const response=wire({role,toolCallId,requestSeq:seq,prefill,returnedText:text,fullRaw,question})
-        if (question) {
-          if (recovery) recovery.save('writer_response',response,seq=>{
-            progress.questionSeq=seq
+      const role=original===undefined ? 'writer' : 'repair'
+      const prefill=role==='writer' && spec.assistantPrefill ? spec.assistantPrefill : ''
+      const settings=role==='writer' && !progress.rewriteHash ? first : models?.(role,profile,writerSignal,emit,budget,toolCallId)
+      const request=wire({role,toolCallId,presetId:spec.presetId,codecRef:spec.codecRef,protocol:settings?.protocol,mergePolicy:role==='writer'?mergePolicy:'none',
+        prefill,messages,...(role==='writer' && {entries:compiled.entries,...lore,historyRecall,memoryUsage:preset.memoryUsage,
+          memorySources:preset.sources,verificationSeq:progress.verificationSeq}),
+        ...(role==='writer' && mapped && {roleMapping:'Google · 后置 system 按原位转为 user，相邻 user 合并'})})
+      const seq=recovery && role==='writer' && (policy.lane==='agent' || progress.questionSeq)
+        ? recovery.save('writer_request',request,()=>{
             recovery.point.writer=progress
-            recovery.point.phase='gm'
+            recovery.point.phase='writer'
           })
-          else emit('writer_response',response)
-          await verify(question)
-          continue
-        }
+        : emit('writer_request',request)
+      if (typeof seq==='number') {
+        if (role==='writer') contextSeq=seq
+        else repairSeqs.push(seq)
+      }
+      let text:string
+      if(settings) {
+        const {protocol:_,...options}=settings
+        text=(await generateText({...options,messages,allowSystemInMessages:true})).text
+      } else {
+        if(preset.demoRaw===undefined) throw Error('此预设缺少演示样本')
+        text=preset.demoRaw
+        budget.left=0
+        emit('model_start',wire({source:'demo',role,toolCallId,messages}))
+        emit('model_response',wire({source:'demo',role,toolCallId,content:[{type:'text',text}]}))
+      }
+      writerSignal.throwIfAborted()
+      if (!text.trim() && (preset.publication || role==='repair')) throw new ModelFailure('generation')
+      const fullRaw=restoreWriterText(text,prefill)
+      let question
+      try { question=writerQuestion(fullRaw,role==='writer' && !progress.rewriteHash ? preset.askGM : undefined) }
+      catch(error) { throw new ModelFailure('format',errorDetail(error).message) }
+      const response=wire({role,toolCallId,requestSeq:seq,prefill,returnedText:text,fullRaw,question})
+      if (question) {
         if (recovery) recovery.save('writer_response',response,seq=>{
-          progress.responseSeq=seq
-          progress.issue=undefined
+          progress.questionSeq=seq
           recovery.point.writer=progress
-          recovery.point.phase='delivery'
+          recovery.point.phase='gm'
         })
         else emit('writer_response',response)
+        await verify(question)
+        continue
       }
+      emit('writer_response',response)
       let output:ToolOutput
       try { output=preset.decode(fullRaw) }
       catch(error) {
         const detail=errorDetail(error)
-        const failure=wire({toolCallId,error:detail})
-        if (recovery) recovery.save('format_error',failure,()=>{
-          progress.originalSeq ??= progress.responseSeq
-          progress.issue=detail.message
-          recovery.point.phase='repair'
-        })
-        else emit('format_error',failure)
-        if(budget.left===0) throw error
-        original ??= fullRaw
+        if (role==='writer') {
+          source=preset.repairSource?.(fullRaw)
+          if (!text.trim() || source?.length===0) throw new ModelFailure('generation',detail.message)
+          source?.forEach(checkProviderText)
+        }
+        emit('format_error',wire({role,toolCallId,error:detail}))
+        if (role==='repair' || budget.left===0) throw new ModelFailure('format',detail.message)
+        original=fullRaw
         messages=repairMessages(fullRaw,detail.message)
         continue
       }
       const reading=preset.publication?.scope==='scene' ? extension.displayReading?.(call.presetId,output.value) : undefined
+      const lines=reading?.map(block=>block.text) ?? preset.repairSource?.(fullRaw)
+      lines?.forEach(checkProviderText)
+      if (source && (lines?.length!==source.length || source.some((line,i)=>line!==lines[i]))) {
+        const error=new ModelFailure('format','修复稿改变了原文，已放弃本次交付。')
+        emit('format_error',wire({role,toolCallId,error:errorDetail(error)}))
+        throw error
+      }
       const display=reading && await applyPresetRules(reading.map(b=>b.text),spec.rules,'Display-Only',writerSignal)
       if (preset.publication)
         publicReply.parse({scope: preset.publication.scope, [preset.publication.format]: output.value})
@@ -276,7 +272,7 @@ export async function runAgent<S>(
         value: output.value,
         ...(reading && display && {
           page:writerPage.parse({toolCallId,blocks:reading.map((b,i)=>({...b,text:display[i]})),
-            ...lore,entries:compiled.entries,rawText:text,fullRaw,draft:original,contextSeq:progress.contextSeq,repairSeqs}),
+            ...lore,entries:compiled.entries,rawText:text,fullRaw,draft:original,contextSeq,repairSeqs}),
         }),
       })
       presentations.push(presentation)
@@ -296,13 +292,13 @@ export async function runAgent<S>(
     const previous=recovery?.takeTool(id,inputHash)
     const terminal=policy.lane==='direct_writer' || policy.stopAfter===name
     const call=wire({ name, toolCallId: id, input, assistantText })
-    const progress:WriterProgress=recovery?.point.writer ?? {id,inputHash,repairSeqs:[]}
+    const progress:WriterProgress=recovery?.point.writer ?? {id,inputHash}
     if (!previous) {
       checkProgress(progress.id===id && progress.inputHash===inputHash)
       if (recovery && name==='run_writer' && policy.lane==='agent') {
         recovery.save('tool_call',call,()=>{
           recovery.point.writer=progress
-          if (!progress.responseSeq) recovery.point.phase='writer'
+          recovery.point.phase=progress.questionSeq && !progress.verificationSeq ? 'gm' : 'writer'
         })
       } else emit('tool_call',call)
     }
@@ -416,7 +412,7 @@ export async function runAgent<S>(
       }
       return replacement ? [...replacement,...messages.slice(history.length+1)] : messages
     }
-    const missingDelivery = () => Error(policy.stopAfter === 'run_writer'
+    const missingDelivery = () => new ModelFailure('tool_format',policy.stopAfter === 'run_writer'
       ? '导演未调用 Writer 交付本轮演出，可以重试本轮。'
       : '导演未使用 ' + policy.stopAfter + ' 提交本轮结果。')
 
@@ -434,10 +430,12 @@ export async function runAgent<S>(
               if (failure) throw failure.error
               if (stopped) return { skipped: 'host_stop' }
               const admitted = specs.get(name)
-              if (!admitted) throw Error('本次任务未准入工具 ' + name)
+              if (!admitted) throw new ModelFailure('tool_format','本次任务未准入工具 ' + name)
+              const validated=admitted===spec ? undefined : admitted.schema.safeParse(input)
+              if (validated && !validated.success) throw new ModelFailure('tool_format',errorDetail(validated.error).message)
               return invoke(
                 name,
-                admitted===spec ? input : admitted.schema.parse(input),
+                validated?.data ?? input,
                 toolCallId,
                 abortSignal ? AbortSignal.any([signal, abortSignal]) : signal,
               )

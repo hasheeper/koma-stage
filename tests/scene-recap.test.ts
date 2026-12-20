@@ -131,6 +131,15 @@ it('resumes a pending settlement only on the latest mount after rapid reloads',a
     expect(restored.view).toMatchObject({chamber:{phase:'settle',snapshots:[expect.any(Object)]}})
     expect(submissions()).toHaveLength(1)
     expect(db.prepare('SELECT count(*) AS n FROM episodes').get()?.n).toBe(2)
+    // The previous settlement is now off the path. Its receipt cannot finish this visit.
+    const rewound=ledger.mount('local','before-settlement',undefined,{
+      branchId:restored.branchId,expectedHead:restored.checkpointId,checkpointId:latest.checkpointId,
+    })
+    expect(rewound.branchId).toBe(restored.branchId)
+    await expect.poll(()=>submissions().length).toBe(1)
+    expect(attempts).toBe(3)
+    expect(submissions()[0].receipt.executionId).not.toBe(events[0].executionId)
+    expect(ledger.recentEpisodes('local')).toHaveLength(2)
   } finally {release();db.close()}
 })
 
@@ -154,7 +163,7 @@ it('keeps the published local recap when a pending GM settlement subsequently fa
   } finally {release();db.close()}
 })
 
-it('resumes, retries and rerolls a published dining turn in its original zone before a Scene close',async()=>{
+it('retries an old dining turn but only allows regeneration at the opening',async()=>{
   let fail=false
   const {ledger,db,issue,second,inspector}=await zoneFixture({},undefined,()=>{
     if(fail) throw Error('mock offline')
@@ -175,8 +184,9 @@ it('resumes, retries and rerolls a published dining turn in its original zone be
     const retry=await ledger.replayExecution(scope(),failed.executionId,'retry')
     expect(retry.snapshot.activeZone).toMatchObject({zoneId,zoneTurn:3})
     await issue('fork',{sourceCheckpointId:mount.checkpointId})
-    const reroll=await ledger.replayExecution(scope(),second.receipt.executionId,'reroll')
-    expect(reroll.snapshot.activeZone).toMatchObject({zoneId,zoneTurn:2})
+    await expect(ledger.replayExecution(scope(),second.receipt.executionId,'reroll'))
+      .rejects.toMatchObject({code:'INVALID_ACTION'})
+    expect(scope().activeZone).toMatchObject({zoneId,zoneTurn:2})
     const close=await issue('respondScene',{pick:{kind:'close'}})
     const confirmation=await issue('completeScene',{decisionId:close.receipt.clientRequestId})
     expect(confirmation.receipt.floorId).toBeNull()
@@ -199,8 +209,71 @@ it('undoes an unopened Scene without charging the destination twice',async()=>{
     const cancel=await ledger.returnBeforeEntry({...entry.snapshot,expectedCheckpointId:entry.snapshot.checkpointId,
       action:'returnBeforeEntry',payload:{openingAction:'openScene'},clientRequestId:randomUUID()})
     expect(cancel.snapshot.checkpointId).toBe(before)
+    expect(cancel.snapshot.branchId).toBe(entry.snapshot.branchId)
+    expect(cancel.snapshot.branches).toEqual(entry.snapshot.branches)
+    expect(ledger.history('local').map(row=>row.action)).toEqual(['whisper'])
+    expect(ledger.lookup(cancel.snapshot,entry.snapshot.branchId,entry.receipt.clientRequestId)).toBeNull()
     expect(cancel.snapshot.activeZone).toBeNull()
     const again=await issue('enterScene',{room:'bedroom'})
     expect(again.snapshot.view).toEqual(entry.snapshot.view)
+  } finally {db.close()}
+})
+
+it('keeps the delivered opening until a replacement commits, including cancellation and retry',async()=>{
+  let duringWriter=()=>{}
+  const {ledger,db,first,inspector}=await zoneFixture({},undefined,()=>duringWriter())
+  try {
+    const initial=ledger.mount('local','opening',undefined,{branchId:first.snapshot.branchId,
+      expectedHead:ledger.view('local').checkpointId,checkpointId:first.snapshot.checkpointId})
+    const saved=ledger.updateSlot('local',{operation:'save',slot:'slot-1',expectedCheckpointId:initial.checkpointId,version:null}).slots[0]
+    const scope=()=>{
+      const s=ledger.view('local')
+      return {...s,expectedCheckpointId:s.checkpointId,clientRequestId:randomUUID()}
+    }
+    const opening=()=>ledger.history('local').find(f=>f.action==='openScene')!
+    const reroll=()=>ledger.replayExecution(scope(),opening().receipt.executionId,'reroll')
+    let running=''
+    ledger.journal.observers.add(event=>{if (event.kind==='running') running=event.executionId})
+    duringWriter=()=>{
+      expect(ledger.view('local')).toEqual(initial)
+      expect(ledger.cancel(initial,running)).toBe(true)
+    }
+    await expect(reroll()).rejects.toMatchObject({code:'CANCELLED'})
+    expect(ledger.view('local')).toEqual(initial)
+    duringWriter=()=>{throw Error('offline')}
+    await expect(reroll()).rejects.toMatchObject({code:'UNAVAILABLE'})
+    expect(ledger.view('local')).toEqual(initial)
+    const failed=running
+    duringWriter=()=>{}
+    await ledger.replayExecution(scope(),failed,'resume')
+    for (let i=0;i<10;i++) {
+      const previous=ledger.view('local')
+      const {snapshot,receipt}=await reroll()
+      expect(receipt?.replacesCheckpointId).toBe(previous.checkpointId)
+      expect(snapshot.checkpointId).not.toBe(previous.checkpointId)
+      expect(snapshot.checkpoints.slice(1)).toEqual(initial.checkpoints.slice(1))
+      expect(snapshot.branchId).toBe(initial.branchId)
+      expect(snapshot.branches).toEqual(initial.branches)
+      expect(snapshot.view).toMatchObject({chamber:{phase:'theatre'}})
+    }
+    const view=ledger.view('local')
+    const records=new Map(ledger.executions('local',view.branchId).map(row=>[row.id,row.events]))
+    expect(records.has(first.receipt.executionId)).toBe(false)
+    expect(ledger.readCheckpoint(initial.checkpointId)).toBeDefined()
+    expect(ledger.history('local').map(f=>f.action)).toEqual(['openScene','enterScene','whisper'])
+    const turns=makeTurns(ledger.history('local'),records,view,inspector)
+    expect(turns.map(t=>t.action)).toEqual(['whisper','openScene'])
+    expect(turns.at(-1)?.entry?.action).toBe('enterScene')
+    await expect(ledger.returnBeforeEntry({...scope(),action:'returnBeforeEntry',payload:{openingAction:'openScene'}}))
+      .rejects.toMatchObject({code:'INVALID_ACTION'})
+    expect(ledger.view('local')).toEqual(view)
+    duringWriter=()=>{ledger.mount('local','another-window')}
+    await expect(reroll()).rejects.toMatchObject({code:expect.stringMatching(/^(CANCELLED|MOUNT_STALE)$/)})
+    expect(ledger.view('local').checkpointId).toBe(view.checkpointId)
+    const restored=ledger.folio({...scope(),type:'ui.folio',requestId:'original',operation:'load',
+      slot:saved.id,version:saved.version}).snapshot!
+    expect(restored.branchId).toBe(initial.branchId)
+    expect(restored.checkpointId).toBe(initial.checkpointId)
+    expect(restored.view).toEqual(initial.view)
   } finally {db.close()}
 })

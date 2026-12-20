@@ -140,7 +140,7 @@ try {
   assert.deepEqual(await positionOfActions(),beforeHover)
   const buttons=last.locator('.ask-a-acts .icon-action')
   assert.deepEqual(await buttons.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label'))),
-    ['重演本轮','查看模型原文','查看本轮上下文','从此处分叉','执行审计记录'])
+    ['查看模型原文','查看本轮上下文','从此处分叉','执行审计记录'])
   assert.ok(await buttons.evaluateAll(els=>els.every(el=>el.getBoundingClientRect().width===26 && el.getBoundingClientRect().height===26 && !el.textContent?.trim() && (el.querySelector('use')?.getBBox().width ?? 0)>0)))
   await page.waitForFunction(()=>{const button=document.querySelector('.ask-a-acts [aria-label="查看模型原文"]:hover');return button && getComputedStyle(button,'::after').visibility==='visible' && getComputedStyle(button,'::after').opacity==='1'})
   const focusBox=(await last.boundingBox())!

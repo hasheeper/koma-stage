@@ -46,7 +46,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   function merge(incoming: ExecutionEvent[], fromBranchHistory = false) {
     const merged = new Map(records.value)
     for (const event of incoming) {
-      if (event.sessionId !== current.value?.sessionId || (!fromBranchHistory && event.branchId !== current.value.branchId))
+      if (event.sessionId !== current.value?.sessionId || (!fromBranchHistory && !sameMount(event,current.value)))
         continue
       const existing = merged.get(event.executionId) ?? []
       if (existing.some((e) => e.seq === event.seq)) continue
@@ -103,6 +103,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   let mounting = Promise.resolve()
   function clear() {
     modelRecovery=undefined
+    retrying=undefined
     handshake++
     events?.close()
     port?.close()
@@ -146,6 +147,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         return
       if (type === 'replace') {
         modelRecovery=undefined
+        retrying=undefined
         rows.value = []
         records.value = new Map()
       }
@@ -182,10 +184,11 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   async function send(c: Command, fromGame = false) {
     const departure = current.value
     if (!departure || !sameMount(departure, c)) return
-    // A retry clicked just before the iframe sees the loading state joins the drawer's request.
-    if (fromGame && retrying && sameMount(retrying.scope,c) && c.expectedCheckpointId===retrying.scope.checkpointId &&
+    // A parallel retry from the game joins the drawer request.
+    if (fromGame && retrying?.scope && sameMount(retrying.scope,c) && c.expectedCheckpointId===retrying.scope.checkpointId &&
         c.action===retrying.action && JSON.stringify(c.payload)===JSON.stringify(retrying.payload)) {
-      const {receipt, error}=await retrying.result
+      const attempt=retrying
+      const {receipt, error}=await attempt.result
       if (current.value && sameMount(c,current.value)) {
         if (receipt) port?.postMessage({...identity.parse(c),type:'receipt',receipt:{...receipt,clientRequestId:c.clientRequestId}})
         else port?.postMessage({...identity.parse(c),type:'error',clientRequestId:c.clientRequestId,error:error ?? unavailable})
@@ -241,24 +244,27 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
   async function replay(executionId:string, operation:'retry'|'resume'|'reroll') {
     const scope=current.value
     if (!scope || working.value) return
-    const input = z.object({action:z.string(),payload:z.json()}).safeParse(
-      records.value.get(executionId)?.findLast(event=>event.kind==='running')?.data)
-    if (operation!=='reroll' && !input.success) return
+    // A fork inherits floors from its parent, but not the parent's live journal.
+    const floor=operation==='reroll' && rows.value.find(row=>row.receipt.executionId===executionId)
+    const input = z.object({action:z.string(),payload:z.json(),rerollFrom:z.string().optional()}).safeParse(
+      floor ? {action:floor.action,payload:floor.input} : records.value.get(executionId)?.findLast(event=>event.kind==='running')?.data)
+    if (!input.success) return
     const failureEvent=records.value.get(executionId)?.findLast(e=>e.kind==='failed' || e.kind==='cancelled')
     const point=z.object({recovery:recoveryPoint}).safeParse(failureEvent?.data).data?.recovery
     if (operation==='resume' && !point) return
     const clientRequestId=crypto.randomUUID()
     const requestId=operation==='resume' ? point!.clientRequestId : clientRequestId
-    const handshake = operation!=='reroll' && input.success ? {
+    // Keep the delivered scene playable until a replacement actually commits.
+    const handshake = operation!=='reroll' && !input.data.rerollFrom ? {
       ...identity.parse(scope),type:'ui.surface.retry',executionId,requestId,action:input.data.action,
     } as const : undefined
     let complete!: (outcome:RetryOutcome)=>void
     const result=new Promise<RetryOutcome>(resolve=>{complete=resolve})
-    const attempt=operation!=='reroll' && input.success ? {scope,...input.data,result} : undefined
+    const attempt={scope,...input.data,result}
     let outcome: RetryOutcome = {error:unavailable}
     forwarded.add(requestId)
     working.value++
-    if (attempt) retrying=attempt
+    if (handshake) retrying=attempt
     if (handshake) port?.postMessage({...handshake,phase:'start'})
     try {
       const response=await client.api.executions[':id'].replay.$post({param:{id:executionId},json:{
@@ -276,7 +282,7 @@ export function surface(frame: () => HTMLIFrameElement | null, toggle: () => voi
         else if (!('executionId' in body)) error.value='这次操作未能送达，请再试一次。'
       }
     } catch {
-      const recovered=handshake && await recoverReceipt(scope,requestId).catch(()=>undefined)
+      const recovered=await recoverReceipt(scope,requestId).catch(()=>undefined)
       if (recovered) {
         apply(recovered.live,recovered.saved)
         outcome={receipt:recovered.saved}

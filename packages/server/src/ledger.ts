@@ -1,6 +1,8 @@
 import type { ModelSettings } from './model-settings'
 import { type ModelAccess, errorDetail, wire } from './models'
-import { Journal, type Ticket } from './journal'
+import {ModelFailure} from './model-failure'
+import {TextToolError} from './text-tools'
+import { Journal, requestFingerprint, type Ticket } from './journal'
 import { runAgent, reduceMutation, type Staged } from './agent'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
@@ -117,6 +119,12 @@ export const saveTarget=z.object({
 })
 type SaveTarget=z.infer<typeof saveTarget>
 type Session = Identity & { revision: number; checkpointId: string; release: string; app: string }
+type StartOptions<S> = {
+  background?:boolean
+  join?:(state:S)=>boolean
+  followup?:Command['recovery']
+  rerollFrom?:string
+}
 export class BranchQueue {
   private tails = new Map<string, Promise<void>>()
   run<T>(scope: string, job: () => T | Promise<T>): Promise<T> {
@@ -259,9 +267,13 @@ export class Ledger<S> {
         .get(sessionId,target.slot,target.branchId,point)
       if (!saved || saved.version!==target.version) return reject('HEAD_STALE')
     }
-    if (point===row.head && !row.archivedAt && !target.fork) return target.branchId
-    if (!this.lineage(String(row.head)).some(p=>p.id===point)) return reject('INVALID_ACTION')
-    return this.createBranch(sessionId,point,target.branchId)
+    // A versioned manual save remains valid after its branch has moved off that path.
+    if (!target.slot && point!==row.head && !this.lineage(String(row.head)).some(p=>p.id===point))
+      return reject('INVALID_ACTION')
+    if (target.fork) return this.createBranch(sessionId,point,target.branchId)
+    if (point!==row.head || row.archivedAt)
+      this.statement('UPDATE branches SET head=?,archivedAt=NULL,updatedAt=? WHERE id=?').run(point,Date.now(),target.branchId)
+    return target.branchId
   }
   mount(sessionId:string,mountId:string,initial?:S,target?:SaveTarget) {
     const view=transaction(this.db,()=>{
@@ -332,7 +344,7 @@ export class Ledger<S> {
         this.statement('DELETE FROM save_slots WHERE sessionId=? AND id=?').run(sessionId,slot)
       } else {
         const branch=this.selectPoint(sessionId,{branchId:String(saved.branchId),expectedHead:String(saved.head),
-          checkpointId:String(saved.checkpointId),slot,version:String(saved.version)})
+          checkpointId:String(saved.checkpointId),slot,version:String(saved.version),fork:request.fork})
         this.statement('UPDATE sessions SET branchId=?,mountEpoch=mountEpoch+1,revision=revision+1,lastPlayed=? WHERE id=?')
           .run(branch,Date.now(),sessionId)
         return {snapshot:this.view(sessionId),folio:this.readFolio(sessionId)}
@@ -352,9 +364,11 @@ export class Ledger<S> {
     return sessions.map(session=>{
       const branches=this.statement(`SELECT id,name,head,sourceBranchId,sourceCheckpointId,openingNumber,updatedAt
         FROM branches WHERE sessionId=? AND archivedAt IS NULL ORDER BY openingNumber DESC,branchNumber`).all(session.id)
+      const hidden=this.statement('SELECT id,name FROM branches WHERE sessionId=? AND archivedAt IS NOT NULL ORDER BY archivedAt DESC').all(session.id)
       return {
         id:String(session.id),name:String(session.name || '本地观测'),lastPlayed:Number(session.lastPlayed),
         branchId:String(session.branchId),
+        hiddenBranches:hidden.map(row=>({id:String(row.id),name:String(row.name)})),
         branches:branches.map(b=>{
           const {label,excerpt}=this.summary(String(b.head))
           const count=this.statement(`WITH RECURSIVE path(id) AS (
@@ -372,6 +386,12 @@ export class Ledger<S> {
     const branch=this.statement('SELECT head FROM branches WHERE sessionId=? AND id=? AND archivedAt IS NULL').get(sessionId,id)
     if (!branch) return reject('INVALID_ACTION')
     return this.lineage(String(branch.head)).map(row=>({id:String(row.id),label:String(row.label)}))
+  }
+  showBranch(sessionId:string,branchId:string) {
+    this.session(sessionId)
+    const result=this.statement('UPDATE branches SET archivedAt=NULL WHERE sessionId=? AND id=?')
+      .run(sessionId,branchId)
+    if (result.changes!==1) return reject('INVALID_ACTION')
   }
   editDirectory(sessionId:string,branchId:string|undefined,name?:string) {
     return transaction(this.db,()=>{
@@ -665,11 +685,14 @@ export class Ledger<S> {
     })
   }
   lookup(identity: Identity, source: string, request: string) {
-    this.current(identity)
+    const current=this.current(identity)
     const row = this.statement(
       "SELECT receipt FROM executions WHERE sessionId=? AND branchId=? AND clientRequestId=? AND status='done'",
     ).get(identity.sessionId, source, request)
-    return row ? { ...receiptSchema.parse(JSON.parse(String(row.receipt))), replayed: true } : null
+    if (!row) return null
+    const receipt=receiptSchema.parse(JSON.parse(String(row.receipt)))
+    return this.lineage(current.checkpointId).some(p=>p.id===receipt.checkpointId)
+      ? {...receipt,replayed:true} : null
   }
   private current(scope: Identity) {
     const current = this.session(scope.sessionId)
@@ -688,7 +711,7 @@ export class Ledger<S> {
       LEFT JOIN floors f ON f.executionId=e.id LEFT JOIN checkpoints c ON c.id=f.checkpointId
       WHERE e.id=? AND e.sessionId=?`).get(executionId,scope.sessionId)
     if (!row) return reject('INVALID_ACTION')
-    const original=z.object({action:z.string(),payload:wireJson,expectedCheckpointId:z.string()}).parse(JSON.parse(String(row.data)))
+    const original=z.object({action:z.string(),payload:wireJson,expectedCheckpointId:z.string(),rerollFrom:z.string().optional()}).parse(JSON.parse(String(row.data)))
     const {action,payload}=original
     if (operation!=='reroll') {
       if (row.branchId!==initial.branchId || this.extension.stateOnlyActions?.includes(action)) return reject('INVALID_ACTION')
@@ -696,7 +719,7 @@ export class Ledger<S> {
       const saved=this.lookup(scope,scope.branchId,clientRequestId)
       if (saved) {
         const prior=this.statement('SELECT fingerprint FROM executions WHERE id=?').get(saved.executionId)
-        if (prior?.fingerprint!==hash(canonical([action,payload,original.expectedCheckpointId]))) return reject('REQUEST_CONFLICT')
+        if (prior?.fingerprint!==requestFingerprint(original,original.rerollFrom)) return reject('REQUEST_CONFLICT')
         return {receipt:saved,snapshot:this.view(scope.sessionId)}
       }
       if (!['failed','cancelled'].includes(String(row.status)) && !(operation==='resume' && row.status==='running'))
@@ -714,28 +737,30 @@ export class Ledger<S> {
         return {snapshot}
       }
       if (original.expectedCheckpointId!==initial.checkpointId || this.extension.internalActions?.includes(action)) return reject('HEAD_STALE')
-      return this.execute({...scope,clientRequestId,action,payload,recovery})
+      return this.submit({...scope,clientRequestId,action,payload,recovery},original.rerollFrom)
     }
     this.checkHead(scope,scope.expectedCheckpointId)
     if (row.status!=='done' || row.checkpointId!==initial.checkpointId || typeof row.parent!=='string' || !this.extension.actionPolicies?.[action]?.reroll)
       return reject('INVALID_ACTION')
-    const {snapshot}=await this.execute({...scope,clientRequestId:'reroll/'+scope.clientRequestId,action:'fork',payload:{sourceCheckpointId:row.parent}})
-    return this.execute({...snapshot,expectedCheckpointId:row.parent,clientRequestId:scope.clientRequestId,action,payload})
+    return this.submit({...scope,action,payload},row.parent)
   }
   returnBeforeEntry(c:Command) {
+    return this.execute({...c,action:'returnBeforeEntry'})
+  }
+  private beforeEntry(c:Command) {
     const {openingAction}=z.strictObject({openingAction:z.string()}).parse(c.payload)
     const entryAction=this.extension.actionPolicies?.[openingAction]?.entryAction
     const head=this.checkHead(c,c.expectedCheckpointId)
     const entry=this.statement('SELECT f.action,c.parent FROM floors f JOIN checkpoints c ON c.id=f.checkpointId WHERE f.checkpointId=?').get(head.checkpointId)
     if (!entryAction || entry?.action!==entryAction || typeof entry.parent!=='string') return reject('INVALID_ACTION')
-    return this.execute({...c,action:'fork',payload:{sourceCheckpointId:entry.parent}})
+    return entry.parent
   }
   private readonly inFlight = new Map<string, {
     fingerprint: string
     result: Promise<{receipt: Receipt; snapshot: Snapshot}>
   }>()
   private readonly activeCommands = new Set<string>()
-  private recoveryTarget(c:Command,head:string) {
+  private recoveryTarget(c:Command,head:string,rerollFrom?:string) {
     const choice=c.recovery
     if (!choice) return
     const row=this.statement(`SELECT e.clientRequestId,e.fingerprint,e.status,r.attempt FROM executions e
@@ -745,14 +770,17 @@ export class Ledger<S> {
       return reject('REQUEST_CONFLICT')
     if (head!==c.expectedCheckpointId) return reject('HEAD_STALE')
     const pending=this.extension.agent?.pending?.(this.readCheckpoint(head))
-    if (pending && row.clientRequestId==='background/'+pending.decisionId) return choice
-    if (row.fingerprint!==hash(canonical([c.action,c.payload,c.expectedCheckpointId])) ||
+    if (pending && this.backgroundRequest(c,head,pending.decisionId).clientRequestId===row.clientRequestId) return choice
+    if (row.fingerprint!==requestFingerprint(c,rerollFrom) ||
         (choice.mode==='resume')!==(c.clientRequestId===row.clientRequestId)) return reject('REQUEST_CONFLICT')
   }
-  async execute(c: Command) {
+  execute(c:Command) {
+    return this.submit(c)
+  }
+  private async submit(c:Command,rerollFrom?:string) {
     const head = this.current(c).checkpointId
     const key = canonical([c.sessionId, c.branchId, c.mountId, c.mountEpoch, c.clientRequestId])
-    const fingerprint = canonical([c.action, c.payload, c.expectedCheckpointId,c.recovery ?? null])
+    const fingerprint = canonical([c.action, c.payload, c.expectedCheckpointId,c.recovery ?? null,rerollFrom ?? null])
     const pending = this.inFlight.get(key)
     if (pending) {
       if (pending.fingerprint !== fingerprint) return reject('REQUEST_CONFLICT')
@@ -763,18 +791,18 @@ export class Ledger<S> {
       const saved=this.lookup(c,c.branchId,c.clientRequestId)
       if (saved) {
         const original=this.statement('SELECT fingerprint FROM executions WHERE id=?').get(saved.executionId)
-        if (original?.fingerprint!==hash(canonical([c.action,c.payload,c.expectedCheckpointId]))) return reject('REQUEST_CONFLICT')
+        if (original?.fingerprint!==requestFingerprint(c,rerollFrom)) return reject('REQUEST_CONFLICT')
         return {receipt:saved,snapshot:this.view(c.sessionId)}
       }
     }
-    const followup=this.recoveryTarget(c,head)
+    const followup=this.recoveryTarget(c,head,rerollFrom)
     if (head!==c.expectedCheckpointId && !this.extension.agent?.joinedActions?.includes(c.action) &&
       !this.statement('SELECT 1 FROM executions WHERE sessionId=? AND branchId=? AND clientRequestId=?').get(c.sessionId,c.branchId,c.clientRequestId))
       return reject('HEAD_STALE')
     const sameCommand = canonical([c.sessionId,c.branchId,c.mountId,c.mountEpoch,c.action,c.payload,c.expectedCheckpointId])
     if (this.activeCommands.has(sameCommand)) return reject('UNAVAILABLE')
     this.activeCommands.add(sameCommand)
-    const result = followup ? this.start({...c,recovery:undefined},false,undefined,followup) : this.start(c)
+    const result = followup ? this.start({...c,recovery:undefined},{followup}) : this.start(c,{rerollFrom})
     this.inFlight.set(key, {fingerprint,result})
     try {
       return await result
@@ -794,23 +822,33 @@ export class Ledger<S> {
       return undefined
     }
   }
-  private async start(c:Command, background=false, join?: (s:S)=>boolean,followup?:Command['recovery']) {
+  private async start(c:Command,options:StartOptions<S>={}) {
+    const {background,join,followup,rerollFrom}=options
     const binding=this.settings?.capture()
     const models=this.modelAccess(binding)
-    const ticket=this.journal.begin(c,reject,binding && {mode:binding.mode,revision:binding.revision}, () => {
+    const describePlayer=()=>{
       if (background || !this.extension.describePlayer) return
       const head = this.current(c).checkpointId
       if (head === c.expectedCheckpointId || this.lineage(head).some(p => p.id === c.expectedCheckpointId))
-        return this.describe(c.expectedCheckpointId, c)
-    }, c.action===this.extension.settlement?.submit || c.action===this.extension.settlement?.localSubmit
-      ? settlementKey(this.extension,c.action,c.payload) : undefined)
-    if ('replayed' in ticket) return {receipt:ticket,snapshot:this.view(c.sessionId)}
+        return this.describe(rerollFrom ?? c.expectedCheckpointId, c)
+    }
+    const ticket=this.journal.begin(c,reject,{
+      describePlayer,rerollFrom,
+      modelSettings:binding && {mode:binding.mode,revision:binding.revision},
+      settlementFor:c.action===this.extension.settlement?.submit || c.action===this.extension.settlement?.localSubmit
+        ? settlementKey(this.extension,c.action,c.payload) : undefined,
+    })
+    if ('replayed' in ticket) {
+      const snapshot=this.view(c.sessionId)
+      if (!snapshot.checkpoints.some(point=>point.id===ticket.checkpointId)) return reject('HEAD_STALE')
+      return {receipt:ticket,snapshot}
+    }
     const key=c.sessionId+'/'+c.branchId
     const controller=new AbortController()
     this.active.set(ticket.executionId,{scope:c,controller})
     try {
       if (followup) ticket.followup=followup
-      if (['switch','fork','resetRun'].includes(c.action)) return this.commit(ticket)
+      if (['switch','fork','resetRun','returnBeforeEntry'].includes(c.action)) return this.commit(ticket)
       if (join) return await this.queue.run(key,()=>this.commit(ticket,join))
       if (background) return await this.perform(ticket,models,true)
       return await this.queue.run(key,()=>this.perform(ticket,models))
@@ -822,7 +860,9 @@ export class Ledger<S> {
       const event=transaction(this.db,()=>{
         if (error instanceof RecoveryMismatch)
           this.statement('DELETE FROM execution_recovery WHERE executionId=?').run(ticket.executionId)
-        return this.journal.finish(ticket,status,wire({code,error:errorDetail(error)}))
+        const kind=error instanceof ModelFailure ? error.kind
+          : error instanceof TextToolError ? 'tool_format' : undefined
+        return this.journal.finish(ticket,status,wire({code,kind,error:errorDetail(error)}))
       })
       this.journal.publish(event)
       throw new Rejected(code,ticket.executionId,error)
@@ -840,6 +880,20 @@ export class Ledger<S> {
     return error && sameMount(s,error.scope) ? error : undefined
   }
   pendingError(sessionId: string) { return this.pendingFailure(this.session(sessionId))?.decisionId }
+  private backgroundRequest(scope:Identity,head:string,decisionId:string) {
+    const key='background/'+decisionId
+    const last=this.statement(`SELECT e.id,e.status,e.clientRequestId,json_extract(v.data,'$.expectedCheckpointId') base
+      FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
+      WHERE e.sessionId=? AND e.branchId=? AND (e.clientRequestId=? OR
+        (e.clientRequestId LIKE 'background/revisit/%' AND json_extract(v.data,'$.settlementFor')=?))
+      ORDER BY e.rowid DESC LIMIT 1`).get(scope.sessionId,scope.branchId,key,decisionId)
+    if (!last) return {clientRequestId:key,expectedCheckpointId:head}
+    // Loading a pre-settlement save can make a previously completed decision pending again.
+    if (last.status==='done' || !this.inCurrentRun(head,String(last.base)))
+      return {clientRequestId:'background/revisit/'+last.id,expectedCheckpointId:head}
+    return {clientRequestId:String(last.clientRequestId),expectedCheckpointId:String(last.base),
+      point:this.journal.recovery(String(last.id))}
+  }
   private refresh(s: Snapshot,choice?:Command['recovery']) {
     const queued=this.scheduled.get(s.sessionId)
     if (queued && (!this.scheduledHere(s,s.checkpointId) || (s.activeZone && s.activeZone.zoneId!==queued.zoneId)))
@@ -851,18 +905,14 @@ export class Ledger<S> {
     const next=this.extension.agent.pending(state)
     if (!next) { this.errors.delete(s.sessionId); return }
     // A remount must wait for the old attempt to release the same journal request.
-    const clientRequestId='background/'+next.decisionId
-    const key=JSON.stringify([s.sessionId,s.branchId,clientRequestId])
+    const key=JSON.stringify([s.sessionId,s.branchId,next.decisionId])
     if (this.jobs.has(key)) return
     this.errors.delete(s.sessionId)
     this.jobs.add(key)
-    const first=this.statement(`SELECT e.id,v.data FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
-      WHERE e.sessionId=? AND e.branchId=? AND e.clientRequestId=?`).get(s.sessionId,s.branchId,clientRequestId)
-    const expectedCheckpointId=first?String(JSON.parse(String(first.data)).expectedCheckpointId):s.checkpointId
-    const point=first && this.journal.recovery(String(first.id))
+    const {clientRequestId,expectedCheckpointId,point}=this.backgroundRequest(s,s.checkpointId,next.decisionId)
     const recovery=choice ?? (point && {executionId:point.executionId,attempt:point.attempt,mode:'resume' as const})
     const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:next.payload ?? {decisionId:next.decisionId},recovery}
-    void this.start(c,true).then(() => this.jobs.delete(key), error => {
+    void this.start(c,{background:true}).then(() => this.jobs.delete(key), error => {
       this.jobs.delete(key)
       if (!this.db.isOpen || !this.statement("SELECT 1 FROM sessions WHERE id=? AND archivedAt IS NULL").get(s.sessionId)) return
       const current=this.session(s.sessionId)
@@ -890,8 +940,10 @@ export class Ledger<S> {
     if (head!==c.expectedCheckpointId && (!join || !this.inCurrentRun(head,c.expectedCheckpointId) ||
       !join(this.readCheckpoint(head)) || !join(this.readCheckpoint(c.expectedCheckpointId)))) return reject('HEAD_STALE')
     const progress=c.recovery?.mode==='resume' ? this.journal.progress(ticket) : undefined
-    const source=progress?.head ?? head
-    if (source!==head && (!join || !this.inCurrentRun(head,source) || !join(this.readCheckpoint(source)))) return reject('HEAD_STALE')
+    // Generate against the parent, while the delivered version remains the CAS head.
+    const base=ticket.rerollFrom ?? head
+    const source=progress?.head ?? base
+    if (source!==base && (!join || !this.inCurrentRun(head,source) || !join(this.readCheckpoint(source)))) return reject('HEAD_STALE')
     const state=this.readCheckpoint(source)
     const event={action:c.action,payload:c.payload,clientRequestId:c.clientRequestId}
     const policy=n?.dispatch(state,event) ?? {lane:'reducer' as const}
@@ -921,13 +973,14 @@ export class Ledger<S> {
   // The original envelope and fingerprint remain immutable across retries.
   continueDecision(c: Command, decisionId: string, readDecision: (state: S) => string | null) {
     this.current(c)
-    return this.start(c,false,(s)=>!!decisionId && readDecision(s)===decisionId)
+    return this.start(c,{join:s=>!!decisionId && readDecision(s)===decisionId})
   }
   private commit(ticket:Ticket, mayFollow?: (state:S)=>boolean, staged?:Staged<S>, sourceHead?:string, models?:ModelAccess) {
     const c=ticket.command
     const result = transaction(this.db, () => {
       const current = this.current(c)
-      const head = current.checkpointId
+      const head = ticket.rerollFrom ?? current.checkpointId
+      if (ticket.rerollFrom && current.checkpointId!==c.expectedCheckpointId) return reject('HEAD_STALE')
       const state = this.readCheckpoint(head)
       if (mayFollow) {
         if (!mayFollow(state)) return reject('HEAD_STALE')
@@ -937,8 +990,8 @@ export class Ledger<S> {
             !mayFollow(this.readCheckpoint(c.expectedCheckpointId)))
         )
           return reject('HEAD_STALE')
-      } else if (head !== c.expectedCheckpointId) return reject('HEAD_STALE')
-      const control = ['fork', 'switch', 'resetRun'].includes(c.action)
+      } else if (current.checkpointId !== c.expectedCheckpointId) return reject('HEAD_STALE')
+      const control = ['fork', 'switch', 'resetRun','returnBeforeEntry'].includes(c.action)
       const reservedFloor = !control && this.extension.floorActions?.includes(c.action)
         ? staged?.floorId ?? randomUUID() : undefined
       const sourceFloor=reservedFloor ?? this.joinedFloor(head,c.action,c.payload)
@@ -951,7 +1004,7 @@ export class Ledger<S> {
           rebased=outcome.state
         }
       }
-      if (reservedFloor && outcome?.kind && outcome.kind !== 'commit') return reject('INVALID_ACTION')
+      if ((reservedFloor || ticket.rerollFrom) && outcome?.kind && outcome.kind !== 'commit') return reject('INVALID_ACTION')
       const executionId = ticket.executionId
       let checkpointId = head,
         floorId: string | null = null
@@ -961,7 +1014,11 @@ export class Ledger<S> {
           .object({ sourceCheckpointId: z.string().optional(), branchId: z.string().optional() })
           .parse(c.payload)
         let branchId = p.branchId
-        if (c.action === 'switch') {
+        if (c.action==='returnBeforeEntry') {
+          checkpointId=this.beforeEntry(c)
+          branchId=c.branchId
+          this.moveHead(current,checkpointId)
+        } else if (c.action === 'switch') {
           const target = this.statement('SELECT head FROM branches WHERE id=? AND sessionId=? AND archivedAt IS NULL').get(
             branchId ?? '',
             c.sessionId,
@@ -1014,16 +1071,9 @@ export class Ledger<S> {
           const target=sourceFloor && this.statement('SELECT executionId FROM floors WHERE id=?').get(sourceFloor)
           this.statement('INSERT INTO gm_joins VALUES(?,?)').run(checkpointId,target ? target.executionId : executionId)
         }
-        if (
-          this.statement('UPDATE branches SET head=?,updatedAt=? WHERE id=? AND sessionId=? AND head=?').run(
-            checkpointId, Date.now(),
-            c.branchId,
-            c.sessionId,
-            head,
-          ).changes !== 1
-        )
-          return reject('HEAD_STALE')
-        this.statement('UPDATE sessions SET revision=revision+1 WHERE id=?').run(c.sessionId)
+        this.moveHead(current,checkpointId)
+        this.statement('UPDATE sessions SET revision=revision+1,mountEpoch=mountEpoch+? WHERE id=?')
+          .run(ticket.rerollFrom ? 1 : 0,c.sessionId)
       }
       this.statement('UPDATE sessions SET lastPlayed=? WHERE id=?').run(Date.now(),c.sessionId)
       const receipt: Receipt = {
@@ -1032,6 +1082,7 @@ export class Ledger<S> {
         checkpointId,
         floorId,
         replayed: false,
+        ...(ticket.rerollFrom && {replacesCheckpointId:current.checkpointId}),
         result: outcome?.result ?? null,
         ...(facts && {facts}),
         ...(staged?.publicReplies.length && {publicReplies: staged.publicReplies}),
@@ -1056,5 +1107,10 @@ export class Ledger<S> {
     // A failure scheduling subsequent work cannot invalidate a committed receipt.
     try { this.refresh(result.snapshot,ticket.followup) } catch (error) { console.error('检查后续任务失败',error) }
     return {receipt:result.receipt,snapshot:result.snapshot}
+  }
+  private moveHead(current:Session,checkpointId:string) {
+    const moved=this.statement('UPDATE branches SET head=?,updatedAt=? WHERE id=? AND sessionId=? AND head=?')
+      .run(checkpointId,Date.now(),current.branchId,current.sessionId,current.checkpointId)
+    if (moved.changes!==1) return reject('HEAD_STALE')
   }
 }

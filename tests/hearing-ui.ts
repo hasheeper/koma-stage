@@ -93,8 +93,27 @@ try {
       assert.equal(await memory.count(),1)
       await press('工作台选项')
       await page.getByRole('menuitem',{name:/暂无新增记录/,disabled:true}).waitFor()
+      if (!vocabulary) {
+        const lobby='http://127.0.0.1:'+port+'/?work=0'
+        await page.goto(lobby)
+        await page.locator('.records-hub-row').first().click()
+        await press('新建分支')
+        await press('新建并进入')
+        await frame.getByText('证词已采纳').waitFor()
+        await page.goto(lobby)
+        await page.locator('.records-hub-row').first().click()
+        const branch=page.locator('.branch-map-node').filter({hasText:'分支 1'})
+        await branch.waitFor()
+        await press('隐藏分支')
+        await press('隐藏')
+        await branch.waitFor({state:'hidden'})
+        await press('已隐藏 1')
+        await page.getByRole('menuitem',{name:/分支 1/}).click()
+        await branch.waitFor()
+        assert.equal(await page.locator('.branch-map-node').count(),2)
+      }
       assert.deepEqual(errors,[])
-      console.log('Passed courtroom lobby, port, narrator, two turns, archive and folio fork',{vocabulary})
+      console.log('Passed courtroom lobby, port, narrator, two turns, archive and folio restore',{vocabulary})
     } catch (error) {
       console.error(errors,(await page.locator('body').innerText()).slice(0,380))
       throw error

@@ -123,7 +123,7 @@ reducer ── direct_writer ── agent + stopAfter ── agent（仅 maxStep
 | --- | --- | --- |
 | 打开启动器、选作品或配置模型 | 显示作品库或全局模型中心。发现受配置的本地目录与 `.koma-app`，从 Manifest 读取身份、版本、入口和封面元数据，核对完整性与 Surface 可用性。 | 游戏 iframe 数量为 0；浏览目录或配置不会创建会话、挂载或游戏楼层。开发资源挂载单独标明。 |
 | 新建观测会话 | 为指定 `appId + release` 创建独立 session、主分支和初始检查点。经受控握手交付快照与 `init.entryIntent = 'title'`。 | 游戏打开标题/序章。已有存档的 head 与 profile 保持各自的值。 |
-| 继续最近观测，或按行读取 | 校验发布版本、归属、预期 head、快照哈希与 schema。已有进度随 `init.entryIntent = 'resume'` 恢复现场。 | 未玩初始档进标题；已有档直达舱内、剧场或星图；读当前 head 挂原支，读非 head 历史点才自动分叉；若处于活跃子区（`activeZoneId !== null`），抽屉自动停在现场；待落盘的散场结算自动续办恰好一次。 |
+| 继续最近观测，或按行读取 | 校验发布版本、归属、预期 head、快照哈希与 schema。已有进度随 `init.entryIntent = 'resume'` 恢复现场。 | 初始档进标题，已有档直达舱内、剧场或星图。读取历史点移动所属分支的 head，玩家明确选择分叉时建支。若处于活跃子区（`activeZoneId !== null`），抽屉自动停在现场。待落盘的散场结算自动续办恰好一次。 |
 | 运行中切支或返回大厅 | 切支沿用同会话 replace 与代际校验。空闲时直接退出；生成中或场结算待交时就地确认，退出时向服务端撤销挂载、中止在途与队列任务，回收 SSE、MessagePort 与 iframe。 | 已提交检查点可供下次读取，旧挂载迟到响应无法改写它。 |
 
 ```mermaid
@@ -295,5 +295,5 @@ flowchart LR
 **启动器与多会话目录（已落地）**：
 - `GET /api/apps`：扫描本地作品根，校验 Manifest 与哈希，不执行扩展 JS，返回标题、封面、版本与可用状态（区分开发 `--surface` 挂载与独立发行包）。
 - `GET /api/sessions` & `POST / PATCH / DELETE /api/sessions`：多会话与分支目录、改名、逻辑删除（继承历史仍可读），通过可选 `projectSaveSummary(state)` 提供轻量 Cycle/切面/地点摘要。
-- `GET /api/sessions/:sid/branches/:bid/checkpoints` 与 `POST /api/folio`：按需加载检查点并显式分叉（读 head 挂原支，读非 head 历史点才建支）。
+- `GET /api/sessions/:sid/branches/:bid/checkpoints` 与 `POST /api/folio` 按需加载检查点。历史槽位按归属、版本和检查点校验，支持读取已离开当前路径的快照。`fork: true` 显式建支。
 - 会话级运行路由与 `init.entryIntent: 'title' | 'resume'` + 安全卸载接口：增量迁移现有 WAL 数据库，保留 `local` 历史字节与哈希，完整验收与剩余排期统一维护在 [双仓集成路线图](../../project-lutie/docs/hosted/integration-roadmap.md)。

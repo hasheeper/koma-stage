@@ -80,10 +80,17 @@ it('retains the accepted inspection when a pending settlement follows the player
 
 it.each(['native','text_compat'] as const)('resumes GM then Writer across attempts and remount with %s',async transport=>{
   let gm=0,writes=0
+  let interrupted:unknown
   const models=mockModels(async args=>{
     gm++
-    if (gm===2) throw Error('中断第二次推演')
-    if (gm>2) expect(JSON.stringify(args.prompt)).toContain('证人就座')
+    if (gm===2) {
+      interrupted=args.prompt
+      return text('Error 429: {"error":{"code":429,"message":"Request rate limit exceeded"}}')
+    }
+    if (gm>2) {
+      expect(JSON.stringify(args.prompt)).toContain('证人就座')
+      expect(args.prompt).toEqual(interrupted)
+    }
     const tool=gm===1 ? note() : delegate()
     return transport==='native' ? response([tool]) : text('<tool_call name="'+tool.toolName+'">'+tool.input)
   },async()=>{
@@ -98,6 +105,7 @@ it.each(['native','text_compat'] as const)('resumes GM then Writer across attemp
     const command={...snapshot,expectedCheckpointId:snapshot.checkpointId,action:'question',payload:{},clientRequestId:randomUUID()}
     const game=api(ledger,info,'/surface','local',false)
     const failed=await (await game.request('/api/command',post(command))).json()
+    expect(failed.kind).toBe('rate_limit')
     expect(failed.recovery).toMatchObject({phase:'gm',attempt:1})
     expect([gm,writes]).toEqual([2,0])
     const resume={...command,recovery:{...failed.recovery,mode:'resume'}}
@@ -125,18 +133,20 @@ it.each(['native','text_compat'] as const)('resumes GM then Writer across attemp
   } finally {await dispose()}
 })
 
-it.each(['resume','retry'] as const)('handles a native group and a failed format repair via %s',async mode=>{
+it.each(['resume','retry'] as const)('discards a failed repair and resends the complete Writer prompt via %s',async mode=>{
   let gm=0,writes=0,repairs=0
+  const prompts:unknown[]=[]
   const models=mockModels(async()=>{
     gm++
     return response([note(),delegate()])
   },async args=>{
     if (JSON.stringify(args.prompt).includes('仅修复')) {
-      if (++repairs===1) throw Error('修复中断')
-      return text('证词：已修复')
+      repairs++
+      throw Error('修复中断')
     }
     writes++
-    return text('坏稿')
+    prompts.push(args.prompt)
+    return text(writes===1 ? '坏稿' : '证词：已重写')
   })
   const {ledger,issue,info,dispose,view}=await hearingFixture({models})
   try {
@@ -156,15 +166,17 @@ it.each(['resume','retry'] as const)('handles a native group and a failed format
     const scope={...view(),expectedCheckpointId:view().checkpointId}
     const command={...scope,action:'question',clientRequestId:randomUUID(),payload:{}}
     const failed=await (await host.request('/api/command',post(command))).json()
-    expect(failed.recovery.phase).toBe('repair')
+    expect(failed.recovery.phase).toBe('writer')
     const replay=await host.request('/api/executions/'+failed.executionId+'/replay',
       post({...scope,clientRequestId:randomUUID(),operation:mode,attempt:failed.recovery.attempt}))
     expect(replay.status).toBe(200)
-    expect([gm,writes,repairs]).toEqual(mode==='resume' ? [1,1,2] : [2,2,2])
+    expect([gm,writes,repairs]).toEqual(mode==='resume' ? [1,2,1] : [2,2,1])
+    expect(prompts[1]).toEqual(prompts[0])
     expect(calls).toHaveBeenCalledTimes(gm)
     expect(ledger.journal.recovery(failed.executionId)).toBeUndefined()
     const floor=ledger.history('local')[0]
-    expect(floor.presentation.pages[0]).toMatchObject({draft:'证词：坏稿',fullRaw:'证词：已修复'})
+    expect(floor.presentation.pages[0]).toMatchObject({fullRaw:'证词：已重写',repairSeqs:[]})
+    expect(floor.presentation.pages[0].draft).toBeUndefined()
     expect(floor.receipt.clientRequestId===command.clientRequestId).toBe(mode==='resume')
   } finally {await dispose()}
 })

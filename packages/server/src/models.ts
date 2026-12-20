@@ -7,6 +7,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z, type EventKind, type Json } from '@koma/protocol'
 import { streamedWriter } from './writer-stream'
+import { checkProviderText, ModelFailure, providerFailure } from './model-failure'
 import { estimateTokens, type QueryMode } from '@koma/protocol/state-vfs'
 import { gmBudget } from './gm-budget'
 import { callTuning, toolTransport } from './settings-contract'
@@ -165,7 +166,7 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
               : estimate && estimate.window - input - (maxOutputTokens ?? estimate.output)
             const contextEstimate = {promptTokens, toolTokens, remaining, maxOutputTokens}
             if (window !== undefined && input + (maxOutputTokens ?? 1) > window)
-              throw Error('本轮输入与输出超过已配置的上下文窗口 '+(input+(maxOutputTokens ?? 1)-window)+
+              throw new ModelFailure('capacity','本轮输入与输出超过已配置的上下文窗口 '+(input+(maxOutputTokens ?? 1)-window)+
                 ' tokens（消息 '+promptTokens+'，工具 '+toolTokens+'）。请缩短本轮输入或调整模型容量后重试。')
             // Retry one transport step only. Executed tools are never replayed.
             let reply: Awaited<ReturnType<Model['doGenerate']>>
@@ -195,8 +196,14 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                 if (b.apiKey) {
                   const fields = JSON.stringify([reply.content, reply.response?.id])
                   const marker = b.apiKey.length < 8 ? JSON.stringify(b.apiKey) : JSON.stringify(b.apiKey).slice(1, -1)
-                  if (fields.includes(marker)) throw Error('供应商回包包含连接凭据，已停止本次调用')
+                  if (fields.includes(marker)) throw new ModelFailure('provider','供应商回包包含连接凭据，已停止本次调用')
                 }
+                const text=reply.content.flatMap(part=>part.type==='text' ? [part.text] : []).join('')
+                checkProviderText(text)
+                if (role==='gm' && !params.tools?.length && reply.finishReason.unified==='stop' && !text.trim() &&
+                    !reply.content.some(part=>part.type==='tool-call')) throw new ModelFailure('generation')
+                if (reply.finishReason.unified==='error' || reply.finishReason.unified==='content-filter')
+                  throw new ModelFailure('generation')
                 if (disableToolReasoning) toolsWithoutReasoning.add(key)
                 emit(
                   'model_response',
@@ -221,7 +228,9 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                 const downgrade =
                   !!providerOptions &&
                   b.reasoningEffort===undefined && !disableToolReasoning && badOptions && /think|reasoning/i.test(response)
-                const limited = api?.statusCode === 429 || /"(?:code|type)"\s*:\s*"(?:no_keys|request_rate_limit_exceeded)"/.test(response)
+                const status=err instanceof ModelFailure ? err.status : api?.statusCode
+                const kind=err instanceof ModelFailure ? err.kind
+                  : status ? providerFailure(response,status).kind : 'network'
                 // Never serialize provider headers, URLs with credentials, or request objects.
                 let error = err
                 const detail = errorDetail(err)
@@ -233,27 +242,30 @@ function createRunner(config: Bindings, resolveModel:ResolveModel) {
                 }
                 emit(
                   'model_error',
-                  wire({ ...mark, error: errorDetail(error), downgrade, ...(needsToolCorrection && {retryReason:'tools_without_reasoning'}), status: api?.statusCode }),
+                  wire({ ...mark, kind, error: errorDetail(error), downgrade, ...(needsToolCorrection && {retryReason:'tools_without_reasoning'}), status }),
                 )
                 if (downgrade) unsupported.add(key)
                 if (
                   signal.aborted ||
-                  limited ||
+                  kind==='rate_limit' ||
                   !budget.left ||
                   stepAttempts >= 3 ||
                   (!fullOnly && !needsToolCorrection && !downgrade && !api?.isRetryable)
-                )
-                  throw error
+                ) {
+                  if (signal.aborted || error instanceof ModelFailure) throw error
+                  const failure=new ModelFailure(kind,errorDetail(error).message,status)
+                  if (error instanceof Error) failure.stack=error.stack
+                  throw failure
+                }
                 if (needsToolCorrection) disableToolReasoning = true
               }
             }
-            // The memo parser and text tool loop validate their own finish reasons.
+            // The memo parser validates its own finish reason.
             // Reject other partial replies before the SDK executes tools or the Writer decodes them.
-            const checksFinish = role === 'gm' &&
-              (presetId === 'compaction' || (transport === 'text_compat' && params.stopSequences?.length))
+            const checksFinish = role === 'gm' && presetId === 'compaction'
             if (reply.finishReason.unified === 'length' && !checksFinish) {
               const source = role === 'gm' ? 'GM' : role === 'repair' ? '格式修复' : 'Writer'
-              throw Error(source + ' 响应达到输出上限，已截断。请检查模型最大输出或推理设置。')
+              throw new ModelFailure('truncated',source + ' 响应达到输出上限，已截断。请检查模型最大输出或推理设置。')
             }
             return reply
           },

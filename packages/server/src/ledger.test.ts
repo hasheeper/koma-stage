@@ -32,7 +32,7 @@ const cmd = (
   key = crypto.randomUUID(),
 ): Command => ({ ...s, action, payload, clientRequestId: key, expectedCheckpointId: s.checkpointId })
 describe('authoritative ledger', () => {
-  it('shares checkpoint slots between game and launcher without duplicating or rewinding progress',async()=>{
+  it('only forks a saved checkpoint on an explicit request to preserve progress',async()=>{
     const db=database(':memory:')
     clean.push(()=>db.close())
     const ledger=new Ledger(db,{...app,saveSlots:['slot-1'],projectSaveSummary:s=>({label:s.log.at(-1) ?? 'start'})},'1')
@@ -53,7 +53,7 @@ describe('authoritative ledger', () => {
     expect(()=>ledger.folio({...request,version:saved.version,operation:'delete'})).toThrow('HEAD_STALE')
     const next=(await ledger.execute(cmd(at,'word','two'))).snapshot
     const input={...request,operation:'load' as const,expectedCheckpointId:next.checkpointId,version:note.version}
-    const fork=ledger.folio(input).snapshot!
+    const fork=ledger.folio({...input,fork:true}).snapshot!
     expect(fork.branchId).not.toBe(at.branchId)
     expect(fork.view).toEqual({log:['one']})
     expect(ledger.branchPoints('a',at.branchId)[0].id).toBe(next.checkpointId)
@@ -71,11 +71,46 @@ describe('authoritative ledger', () => {
     expect(ledger.branchPoints('a',fork.branchId)[0].id).toBe(at.checkpointId)
     expect(ledger.readFolio('a').slots[0].atHead).toBe(false)
     expect(()=>ledger.editDirectory('a',fork.branchId)).toThrow()
+    const hidden=ledger.directory().find(s=>s.id==='a')!.hiddenBranches
+    expect(hidden.map(b=>b.id)).toEqual([direct.branchId])
+    expect(()=>ledger.showBranch('b',direct.branchId)).toThrow('INVALID_ACTION')
+    ledger.showBranch('a',direct.branchId)
+    expect(ledger.branchPoints('a',direct.branchId)[0].id).toBe(next.checkpointId)
+    expect(ledger.directory().find(s=>s.id==='a')?.branchId).toBe(fork.branchId)
+    ledger.editDirectory('a',direct.branchId)
+    const restored=ledger.mount('a','restore',undefined,{branchId:at.branchId,expectedHead:at.checkpointId,
+      slot:note.id,checkpointId:at.checkpointId,version:note.version})
+    expect(restored.branchId).toBe(at.branchId)
+    expect(restored.branches).toHaveLength(2)
     ledger.editDirectory('b',undefined,'独立观测')
     expect(ledger.directory().find(s=>s.id==='b')?.name).toBe('独立观测')
     ledger.editDirectory('b',undefined)
     expect(ledger.directory().map(s=>s.id)).toEqual(['a'])
     expect(()=>ledger.mount('b','after-delete')).toThrow('MOUNT_STALE')
+  })
+  it('moves a single head between saved paths without reviving discarded receipts or leaking history',async()=>{
+    const db=database(':memory:')
+    clean.push(()=>db.close())
+    const ledger=new Ledger(db,{...app,saveSlots:['early','late']},'1')
+    const start=ledger.mount('s','first')
+    const early=(await ledger.execute(cmd(start,'word','one'))).snapshot
+    const saved=ledger.updateSlot('s',{operation:'save',slot:'early',expectedCheckpointId:early.checkpointId,version:null}).slots[0]
+    const second=cmd(early,'word','two')
+    const late=(await ledger.execute(second)).snapshot
+    const future=ledger.updateSlot('s',{operation:'save',slot:'late',expectedCheckpointId:late.checkpointId,version:null}).slots[1]
+    const back=ledger.folio({...late,type:'ui.folio',requestId:'load',operation:'load',slot:saved.id,
+      version:saved.version,expectedCheckpointId:late.checkpointId}).snapshot!
+    expect(back).toMatchObject({branchId:start.branchId,checkpointId:early.checkpointId,branches:[{id:start.branchId}]})
+    expect(ledger.history('s')).toHaveLength(1)
+    expect(ledger.executions('s',back.branchId)).toHaveLength(1)
+    expect(ledger.lookup(back,back.branchId,second.clientRequestId)).toBeNull()
+    await expect(ledger.execute({...second,mountEpoch:back.mountEpoch})).rejects.toMatchObject({code:'HEAD_STALE'})
+    const other=(await ledger.execute(cmd(back,'word','other'))).snapshot
+    const target={branchId:back.branchId,expectedHead:other.checkpointId,checkpointId:late.checkpointId}
+    expect(()=>ledger.mount('s','invalid',undefined,target)).toThrow('INVALID_ACTION')
+    const restored=ledger.mount('s','second',undefined,{...target,slot:future.id,version:future.version})
+    expect(restored).toMatchObject({branchId:start.branchId,branches:[{id:start.branchId}],view:{log:['one','two']}})
+    expect(ledger.executions('s',restored.branchId)).toHaveLength(2)
   })
   it('creates a fresh opening and numbers its forks independently',async()=>{
     const db=database(':memory:')

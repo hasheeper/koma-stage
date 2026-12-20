@@ -1,5 +1,6 @@
 import {writerQuestion,type QueryMode} from '@koma/protocol/state-vfs'
 import type {Model} from './models'
+import {providerFailure} from './model-failure'
 
 type Result=Awaited<ReturnType<Model['doGenerate']>>
 export async function streamedWriter(model:Model,params:Parameters<Model['doGenerate']>[0],mode:QueryMode,prefill:string):Promise<Result> {
@@ -15,7 +16,11 @@ export async function streamedWriter(model:Model,params:Parameters<Model['doGene
       const {value:part,done}=await reader.read()
       signal.throwIfAborted()
       if (done) break
-      if (part.type==='error') throw part.error
+      if (part.type==='error') {
+        if (part.error instanceof Error) throw part.error
+        const data=part.error as {error?:unknown}|null
+        throw providerFailure(data?.error ?? data)
+      }
       if (part.type==='response-metadata') response={id:part.id,modelId:part.modelId,timestamp:part.timestamp}
       if (part.type==='finish') finish={finishReason:part.finishReason,usage:part.usage}
       if (part.type!=='text-delta') continue
@@ -35,6 +40,6 @@ export async function streamedWriter(model:Model,params:Parameters<Model['doGene
   } finally {
     reader.releaseLock()
   }
-  if (!finish || finish.finishReason.unified==='error') throw Error('Writer 输出流中断，请继续本轮')
+  if (!finish) throw Error('Writer 输出流中断，请重试本轮')
   return {...finish,response,content:[{type:'text',text}],warnings:[]}
 }

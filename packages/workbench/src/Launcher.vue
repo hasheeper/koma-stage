@@ -10,12 +10,13 @@ import AppIcon from './AppIcon.vue'
 import SessionSidebar from './SessionSidebar.vue'
 import PanelDivider from './PanelDivider.vue'
 import BranchMap from './BranchMap.vue'
+import PopoverMenu from './shared/ui/PopoverMenu.vue'
 
 type Directory=Awaited<ReturnType<Awaited<ReturnType<typeof client.api.sessions.$get>>['json']>>
 type Session=Directory['sessions'][number]
 type Branch=Session['branches'][number]
 type Saved=Folio['slots'][number]
-type Dialog={title:string;action:string;destructive?:boolean;description?:string;value?:string;limit?:number;submit:(value:string)=>Promise<void>|void}
+type Dialog={title:string;action:string;destructive?:boolean;description?:string;value?:string;limit?:number;fork?:()=>void;submit:(value:string)=>Promise<void>|void}
 const works=ref<Work[]>([])
 const work=ref<Work>()
 const directory=shallowRef<Directory>()
@@ -127,10 +128,11 @@ function create() {
 function edit(s:Session,b?:Branch,remove=false) {
   const noun=b ? '分支' : '会话'
   const name=b?.name ?? s.name
-  ask({title:(remove ? '删除' : '重命名')+noun,action:remove ? '删除' : '保存',
+  const verb=b ? '隐藏' : '删除'
+  ask({title:(remove ? verb : '重命名')+noun,action:remove ? verb : '保存',
     destructive:remove,
     value:remove ? undefined : name,
-    description:remove ? '「'+name+'」将从存档目录移除。'+(b ? '已留存的手动快照仍可读取。' : '其中的分支与快照也会一同移除。') : undefined,
+    description:remove ? '「'+name+'」将从存档目录移除。'+(b ? '可在「已隐藏」中恢复显示。' : '其中的分支与快照也会一同移除。') : undefined,
     async submit(value) {
       const api=rpc.value[':sid']
       const param={sid:s.id,bid:b?.id ?? ''}
@@ -142,13 +144,21 @@ function edit(s:Session,b?:Branch,remove=false) {
       await refresh()
     }})
 }
+async function showBranch(sid:string,bid:string) {
+  check(await rpc.value[':sid'].branches[':bid'].show.$post({param:{sid,bid}}))
+  await refresh()
+}
 function restore(s:Session,b:Branch|undefined,id:string,save?:Saved,fork=false) {
   const branchId=save?.branchId ?? b?.id
   if (!branchId) return
   const target={branchId,expectedHead:b?.head ?? id,checkpointId:id,slot:save?.id,version:save?.version,fork}
   const open=()=>enter(work.value!.key,s.id,target)
-  if (!fork && b?.head===id) return open()
-  ask({title:'从这里新建分支？',description:'原分支的后续进度会保留。',action:'新建并进入',submit:open})
+  if (fork) return ask({title:'从这里新建分支？',description:'原分支的后续进度会保留。',action:'新建并进入',submit:open})
+  if (b?.head===id) return open()
+  ask({title:save ? '读取手动快照？' : '回到这个检查点？',
+    description:'读取后，「'+(b?.name ?? save?.branchName)+'」将'+(b ? '' : '重新显示并')+'从这里继续，替换该分支的当前进度。',
+    action:'读取',submit:open,
+    fork:save ? ()=>enter(work.value!.key,s.id,{...target,fork:true}) : undefined})
 }
 function loadSlot(s:Session,slot:Saved) {
   restore(s,s.branches.find(b=>b.id===slot.branchId),slot.checkpointId,slot)
@@ -266,6 +276,18 @@ onMounted(()=>run(async()=>{
                 <h1>{{session.name}}</h1>
                 <div class="records-hub-actions">
                   <button class="ui-button" @click="sessionId=''"><AppIcon name="i-back"/>全部会话</button>
+                  <PopoverMenu v-if="session.hiddenBranches?.length" id="hidden-branches" label="恢复显示分支" side="right" compact>
+                    <template #trigger="{open,toggle}">
+                      <button class="ui-button" aria-haspopup="menu" :aria-expanded="open" @click="toggle">
+                        <AppIcon name="i-eye-off"/>已隐藏 {{session.hiddenBranches.length}}
+                      </button>
+                    </template>
+                    <template #default="{close}">
+                      <p class="menu-label">恢复显示分支</p>
+                      <button v-for="item in session.hiddenBranches" :key="item.id" class="menu-item" role="menuitem"
+                        @click="close();run(()=>showBranch(sessionId,item.id))"><AppIcon name="i-eye"/>{{item.name}}</button>
+                    </template>
+                  </PopoverMenu>
                   <button class="ui-button" @click="restore(session,branch,branch.head,undefined,true)"><AppIcon name="i-branch"/>新建分支</button>
                 </div>
               </header>
@@ -278,7 +300,7 @@ onMounted(()=>run(async()=>{
                     <span><b>{{branch.name}}</b><small>{{branch.label}}</small></span>
                   </div>
                   <button class="icon-action" aria-label="重命名分支" data-tip="重命名" @click="edit(session,branch)"><AppIcon name="i-annotate"/></button>
-                  <button class="icon-action" aria-label="删除分支" data-tip="删除" :disabled="session.branches.length===1" @click="edit(session,branch,true)"><AppIcon name="i-trash"/></button>
+                  <button class="icon-action" aria-label="隐藏分支" data-tip="隐藏分支" :disabled="session.branches.length===1" @click="edit(session,branch,true)"><AppIcon name="i-eye-off"/></button>
                   <button class="ui-button stage-continue" @click="play(session.id,branch)"><AppIcon name="i-play"/>继续分支</button>
                 </div>
                 <div class="slot-body">
@@ -341,6 +363,7 @@ onMounted(()=>run(async()=>{
         <input v-if="form.value!==undefined" v-model="draft" :aria-label="form.title" :maxlength="form.limit ?? 64" autofocus/>
         <p v-if="error" role="alert">{{error}}</p>
         <footer><button type="button" @click="dialog?.close()">取消</button>
+          <button v-if="form.fork" type="button" :disabled="pending" @click="form.fork()">保留原进度并分叉</button>
           <button type="submit" :class="form.destructive ? 'danger' : 'stage-primary'"
             :disabled="pending || (form.value!==undefined && !form.limit && !draft.trim())">{{form.action}}</button></footer>
       </form>

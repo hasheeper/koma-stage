@@ -17,14 +17,9 @@ export type WriterProgress = {
   inputHash:string
   presetHash?:string
   protocol?:string
-  contextSeq?:number
   questionSeq?:number
   verificationSeq?:number
   rewriteHash?:string
-  repairSeqs:number[]
-  originalSeq?:number
-  responseSeq?:number
-  issue?:string
 }
 // Only the private ledger stores prepared mutations. Large replies already live in the journal.
 export type Progress = {
@@ -100,7 +95,7 @@ export class AgentRecovery {
     return this.read(seq,'writer_response') as {note:string;ids:string[];candidatesHash:string}
   }
   response(seq:number) {
-    return this.read(seq,'writer_response') as {returnedText:string;fullRaw:string}
+    return this.read(seq,'writer_response') as {fullRaw:string}
   }
   completed(data:Json,tool:Omit<CompletedTool,'resultSeq'>,terminal:boolean) {
     this.save('tool_result',data,seq=>{

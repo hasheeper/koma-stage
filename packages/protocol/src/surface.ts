@@ -73,7 +73,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
     view = decode(msg.view),
     localEpoch = 0,
     focus: HTMLElement | null = null
-  const listeners = new Set<(view:View, previous:View, continuous:boolean)=>void>(),
+  const listeners = new Set<(view:View, previous:View, continuous:boolean, completed?:Receipt)=>void>(),
     resets = new Set<() => void>(),
     backgroundErrors = new Set<(id: string, error: HostedFailure) => void>(),
     externalReceipts = new Set<(receipt: Receipt) => void>(),
@@ -90,7 +90,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
   }>()
   const scope = () => identity.parse(snapshot)
   const requests=new Map<string,(folio?:Folio,error?:string)=>void>()
-  function hostedFolio(operation:FolioRequest['operation'],slot?:string,version?:string|null,note?:string) {
+  function hostedFolio(operation:FolioRequest['operation'],slot?:string,version?:string|null,note?:string,fork?:boolean) {
     if (disposed) return Promise.reject(new DOMException('连接已关闭', 'AbortError'))
     const requestId=crypto.randomUUID()
     return new Promise<Folio>((resolve,reject)=>{
@@ -102,7 +102,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
         else reject(new Error(error || messages.folioChanged || '存档已更新'))
       })
       port.postMessage({...scope(),type:'ui.folio',requestId,expectedCheckpointId:snapshot.checkpointId,
-        operation,slot,version,note} satisfies FolioRequest)
+        operation,slot,version,note,fork} satisfies FolioRequest)
     })
   }
   function cancel(except?: string) {
@@ -158,7 +158,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
       const continuous = !replace && m.revision === snapshot.revision + 1
       snapshot = m
       view = next
-      for (const fn of listeners) fn(view, previous, continuous)
+      for (const fn of listeners) fn(view, previous, continuous, m.completed)
       if (m.completed) finish(m.completed)
       return
     }
@@ -325,7 +325,7 @@ export async function connectSurface<View>(options:SurfaceOptions<View>) {
       resets.add(fn)
       return () => resets.delete(fn)
     },
-    subscribe(fn: (view:View, previous:View, continuous:boolean)=>void) {
+    subscribe(fn: (view:View, previous:View, continuous:boolean, completed?:Receipt)=>void) {
       listeners.add(fn)
       return () => listeners.delete(fn)
     },

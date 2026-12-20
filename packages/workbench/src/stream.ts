@@ -1,4 +1,4 @@
-import { recoveryPoint, type RecoveryPoint, executionEvent, playerMessage, publicReply, type PublicReply, type PlayerOrigin, type ExecutionEvent, type Snapshot, type WriterPage, type ZoneRef } from '@koma/protocol'
+import { failureKind, failureMessages, recoveryPoint, type RecoveryPoint, executionEvent, playerMessage, publicReply, type PublicReply, type PlayerOrigin, type ExecutionEvent, type Snapshot, type WriterPage, type ZoneRef } from '@koma/protocol'
 import type { Bootstrap, History } from './surface'
 
 export type Vocabulary = Bootstrap['vocabulary']
@@ -47,6 +47,7 @@ export type Turn = {
   failureLabel?: string
   priorFailures?: {id:string; label:string; events:ExecutionEvent[]}[]
   canRetry?: boolean
+  canRegenerate?: boolean
   recovery?: RecoveryPoint
   canReroll?: boolean
   time: number
@@ -109,7 +110,7 @@ export function makeTurns(
     // Control receipts and reads have no deliverable. A newly committed floor can arrive after its trace.
     if (
       !f &&
-      (['switch', 'fork', 'resetRun', 'continue'].includes(action) ||
+      (['switch', 'fork', 'resetRun', 'returnBeforeEntry', 'continue'].includes(action) ||
         (status === 'done' && !terminal.floorId && !publicReplies.length))
     )
       continue
@@ -151,11 +152,22 @@ export function makeTurns(
     const providerStatus = object(modelEvent?.data).status
     const settlement = v.execution.settlement
     const isSettlement = action===settlement?.submit || action===settlement?.localSubmit
-    const failureLabel = providerStatus === 429 || /no_keys|rate.limit/i.test(message)
+    let kind=failureKind.safeParse(terminal.kind).data
+    // Older journals can end in a parser error after the relay returned a
+    // rate-limit notice as the original Writer text. Inspect this attempt only.
+    if (!kind && status==='failed' && err.name==='SyntaxError') {
+      const attempt=events.findLast(e=>e.kind==='running')?.seq ?? 0
+      const draft=events.findLast(e=>e.seq>attempt && e.kind==='writer_response' && object(e.data).role==='writer')
+      if (/^\s*(?:Error|HTTP)\s+429\b/i.test(str(object(draft?.data).returnedText))) kind='rate_limit'
+    }
+    const failureLabel = terminal.code==='HEAD_STALE' ? '观测进度已经更新，请返回当前画面。'
+      : providerStatus === 429 || /no_keys|rate.limit/i.test(message)
       ? `请求受限${typeof providerStatus==='number' ? ' ('+providerStatus+')' : ''}，请稍后重试`
       : /function tools with reasoning_effort are not supported/i.test(message)
         ? '参数不兼容 (400)，当前模型不支持同时开启推理和工具调用'
-        : providerStatus === 503 ? '供应商暂不可用 (503)，请稍后重试' : '这轮未能完成'
+        : kind ? failureMessages[kind]
+        : providerStatus === 503 ? '供应商暂不可用 (503)，请稍后重试'
+        : err.name==='SyntaxError' ? failureMessages.format : '这轮未能完成'
     const source = start?.branchId ?? s.branchId
     const compact =
       (values[0]?.uiDensity ?? v.presets[presetId]?.uiDensity) === 'compact' && status === 'done' ? presetId : undefined
@@ -178,6 +190,7 @@ export function makeTurns(
       stack: errorText(err.stack),
       ...(status==='failed' && {failureLabel}),
       recovery:recoveryPoint.safeParse(terminal.recovery).data,
+      canRegenerate:!!v.execution.policies[action]?.reroll && !!v.execution.policies[action]?.entryAction,
       canRetry:(status==='failed' || status==='cancelled') && source===s.branchId && !v.execution.stateOnlyActions.includes(action) &&
         (input.expectedCheckpointId===s.checkpointId || action===settlement?.submit),
       canReroll:!!v.execution.policies[action]?.reroll && status==='done' && f?.checkpointId===s.checkpointId,
@@ -197,7 +210,8 @@ export function makeTurns(
   for (const turn of turns) {
     const input = object(turn.events.find(e=>e.kind==='running')?.data)
     if (typeof input.expectedCheckpointId!=='string' || input.payload===undefined) continue
-    const key = JSON.stringify(turn.settlementFor ? [turn.branch,turn.settlementFor] : [turn.branch,turn.action,input.expectedCheckpointId])
+    const base=turn.status==='done' ? input.rerollFrom ?? input.expectedCheckpointId : input.expectedCheckpointId
+    const key = JSON.stringify(turn.settlementFor ? [turn.branch,turn.settlementFor] : [turn.branch,turn.action,base])
     const group = positions.get(key) ?? []
     group.push(turn)
     positions.set(key,group)
@@ -217,12 +231,12 @@ export function makeTurns(
     if (superseded.has(t)) continue
     const previous = visible.at(-1)
     const entryAction = v.execution.policies[t.action]?.entryAction
+    const input=object(t.events.find(e=>e.kind==='running')?.data)
     if (
       previous?.floor &&
       entryAction === previous.action &&
       previous.status === 'done' &&
-      object(t.events.find((e) => e.kind === 'running')?.data).expectedCheckpointId ===
-        previous.floor.checkpointId
+      (input.rerollFrom ?? input.expectedCheckpointId) === previous.floor.checkpointId
     ) {
       t.entry = visible.pop()
       t.question = previous.question || t.question

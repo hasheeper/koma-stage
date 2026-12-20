@@ -239,7 +239,7 @@ watch(
                     @retry="(id,mode)=>emit('retry',id,mode)" @models="emit('models')" @debug="id=>emit('debug',id)"/>
                 </div>
                 <footer v-if="!zoneCard(t) && (t.floor || (t.status==='done' && t.outputs.length))" class="ask-a-acts" aria-label="本轮操作" @pointerover="placeActionTip" @focusin="placeActionTip">
-                  <button v-if="t.canReroll" class="icon-action" aria-label="重演本轮" data-tip="重演本轮 · 保留原分支" :disabled="busy" @click="emit('reroll',t.id)"><AppIcon name="i-reset"/></button>
+                  <button v-if="t.canReroll" class="icon-action" :aria-label="t.canRegenerate ? '重新生成第一幕' : '重演本轮'" :data-tip="t.canRegenerate ? '重新生成第一幕 · 成功后替换' : '重演本轮 · 成功后替换'" :disabled="busy" @click="emit('reroll',t.id)"><AppIcon name="i-reset"/></button>
                   <button v-if="t.pages.length" class="icon-action" aria-label="查看模型原文" data-tip="查看模型原文" @click="emit('detail',t.id,'raw')"><AppIcon name="i-code"/></button>
                   <button v-if="t.pages.length || t.events.some(e=>e.kind==='model_start')" class="icon-action" aria-label="查看本轮上下文" data-tip="查看本轮上下文" @click="emit('detail',t.id,'context')"><AppIcon name="i-layers"/></button>
                   <button v-if="allAnchors && t.entry?.canFork && t.entry.floor" class="icon-action" aria-label="从入场处分叉" data-tip="从入场处分叉" @click="emit('fork',t.entry.floor.checkpointId)"><AppIcon name="i-enter"/></button>

@@ -157,7 +157,7 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await slots.nth(1).locator('.slot-location').waitFor()
     await page.screenshot({path:join(out,'next-run-launcher.png')})
     await slots.first().getByRole('button',{name:'读取'}).click()
-    await page.getByRole('button',{name:'新建并进入'}).click()
+    await page.getByRole('button',{name:'保留原进度并分叉'}).click()
     await playing.waitFor()
     assert.equal(view().checkpointId,opening)
     assert.notEqual(view().branchId,branch)
@@ -172,6 +172,23 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     assert.equal(view().branchId,branch)
     assert.equal(view().checkpointId,claimed)
     assert.deepEqual(run().research.claimed,tools)
+
+    // Both snapshots remain usable when reading in place moves the same head back and forward.
+    const branches=view().branches
+    for (const [number,point] of [['01',opening],['02',claimed]]) {
+      await f.locator('#folioEntry').click()
+      await folio.getByRole('tab',{name:'读取'}).click()
+      await folio.getByRole('button',{name:'读取留影 '+number}).click()
+      await f.getByRole('button',{name:'保留原进度并分叉'}).waitFor()
+      if (number==='01') await shot('load-options')
+      const load=page.waitForResponse(r=>r.url().endsWith('/api/folio') && r.request().postDataJSON().operation==='load')
+      await accept()
+      assert.equal((await load).status(),200)
+      await f.locator('#stage[data-mode="observe"]').waitFor()
+      assert.equal(view().checkpointId,point)
+      assert.equal(view().branchId,branch)
+      assert.deepEqual(view().branches,branches)
+    }
 
     console.log('next-run: first archive and cycle four reunion')
     await f.locator('#archiveEntry').click()

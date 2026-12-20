@@ -54,7 +54,7 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
       let value = samples.writer[gmRound === 0 ? 'whisper' : gmRound === 1 ? 'opening' : 'continue']
       if (gmRound === 1 && !broken) {
         broken = true
-        value = 'broken format'
+        value = value.replace('</beat>','')
       }
       if (echo) value = token
       message = { role: 'assistant', content: value }

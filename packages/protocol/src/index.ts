@@ -107,6 +107,7 @@ export const folioRequest = identity.extend({
   type:z.literal('ui.folio'), requestId:id, expectedCheckpointId:id,
   operation:z.enum(['list','save','load','note','delete']),
   slot:id.optional(), version:id.nullable().optional(), note:z.string().optional(),
+  fork:z.boolean().optional(),
 })
 export type FolioRequest = z.infer<typeof folioRequest>
 export const init = snapshot.extend({
@@ -162,6 +163,7 @@ export const sceneFacts = z.strictObject({
 export type SceneFacts = z.infer<typeof sceneFacts>
 export const receipt = z.object({
   facts:sceneFacts.optional(),
+  replacesCheckpointId: id.optional(),
   clientRequestId: id,
   executionId: id,
   checkpointId: id,
@@ -181,7 +183,23 @@ export const errorCode = z.enum([
   'CANCELLED',
   'UNAVAILABLE',
 ])
-export const failure = z.object({ recovery: recoveryPoint.optional(), code: errorCode, retryable: z.boolean(), checkpointId: id.optional(), executionId: id.optional() })
+// Public failure details are bounded. Provider responses and stacks stay in the journal.
+export const failureKind = z.enum([
+  'rate_limit', 'network', 'provider', 'capacity', 'truncated', 'generation', 'format', 'tool_format',
+])
+export type FailureKind = z.infer<typeof failureKind>
+export const failureMessages: Record<FailureKind, string> = {
+  rate_limit: '模型请求受限（429），请稍后重试。',
+  network: '模型连接中断或超时，请重试。',
+  provider: '模型服务请求失败，请检查服务或模型设置。',
+  capacity: '本轮输入超出模型上下文窗口，请检查容量设置。',
+  truncated: '生成达到输出上限，内容已截断。请检查最大输出设置。',
+  generation: '生成失败，未收到可用正文。请重试。',
+  format: '演出格式异常，未能保留原文完成修复。请重试。',
+  tool_format: 'GM 工具调用格式异常，请重试。',
+}
+export const failure = z.object({ recovery: recoveryPoint.optional(), code: errorCode, kind: failureKind.optional(),
+  retryable: z.boolean(), checkpointId: id.optional(), executionId: id.optional() })
 const surfaceRetry = identity.extend({
   type: z.literal('ui.surface.retry'), executionId: id, requestId: id, action: id,
   phase: z.enum(['start','end']), outcome: z.object({receipt:receipt.optional(),error:failure.optional()}).optional(),
@@ -310,6 +328,8 @@ export interface WriterPreset extends WriterAssembly {
   /** Authored response for an explicitly launched network-free demo. */
   demoRaw?: string
   publication?: { scope: PublicReply['scope']; format: ReplyFormat }
+  /** Extract authored lines even from damaged markup. Empty means there is no draft to repair. */
+  repairSource?(raw: string): readonly string[]
   decode(raw: string): ToolOutput
 }
 export interface AgentExtension<S> {
