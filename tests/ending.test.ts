@@ -60,7 +60,7 @@ it.each([false,true])('isolates the finale tool schema from a concurrent room an
     const close=await ledger.execute(command('finale','respondScene',{pick:{kind:'close'}}))
     const confirm=()=>command('finale','completeScene',{decisionId:close.receipt.clientRequestId})
     await expect.poll(()=>schemas.get('ending')).toMatchObject({required:['gmNote'],additionalProperties:false})
-    expect(Object.keys((schemas.get('ending') as {properties:object}).properties)).toEqual(['gmNote'])
+    expect(Object.keys((schemas.get('ending') as {properties:object}).properties)).toEqual(['gmNote','runChronicle'])
     await ledger.execute(command('room','enterScene',{room:'dining'}))
     await ledger.execute(command('room','openScene'))
     const other=await ledger.execute(command('room','respondScene',{pick:{kind:'close'}}))

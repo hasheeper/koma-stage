@@ -22,12 +22,12 @@ type State = {game:{run:{slice:number,vitals:{hyd:number},items:Item[],inspirati
 export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<number>) {
   const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
-  const {extension,info,inspector}=await loadApp(root)
+  const {extension,info,inspector,samples}=await loadApp(root)
   const shared=(file:string)=>import(pathToFileURL(join(root,'prototype/js/runtime/game/'+file+'.js')).href)
   const {drawOutingItem}=await shared('outings')
   const {ROOM_NAMES}=await shared('state')
-  const shell:Item=drawOutingItem('shoal','solo',{slice:4,heldItems:[{templateId:'sand-glass'}]})
-  const book:Item=drawOutingItem('street','carry',{slice:4,heldItems:[]})
+  const shell:Item=drawOutingItem('shoal','solo',{slice:5,heldItems:[]})
+  const book:Item=drawOutingItem('street','solo',{slice:5,heldItems:[{templateId:'caramel-cup'},{templateId:'silver-spoon'},{templateId:'lamp-prism'}]})
   const items=[shell,book]
   let writerText=''
   const ask=(toolName:string,args:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(args)}])
@@ -38,8 +38,9 @@ export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<nu
       title:'手心的光',episodes:[{id:'light',title:'手心的光',startTurn:1,endTurn:4,summary:'她伸出手。',deltas:[]}],
     })
     const mode=event.action==='openScene'?'opening':'continue'
+    const sampleBrief=(samples.gm.openScene.input as {brief:Record<string,unknown>}).brief
     return ask('run_writer',{mode,presetId:mode,decision:mode,
-      brief:mode==='opening'?{focus:'光',relatedStars:['光'],direction:'手心',tone:'轻声'}:null})
+      brief:mode==='opening'?{...sampleBrief,focus:'光',relatedStars:['光'],direction:'手心',tone:'轻声'}:null})
   },async args=>{
     writerText=args.prompt.map(m=>typeof m.content==='string'?m.content:
       m.content.map(p=>p.type==='text'?p.text:'').join('')).join('\n')
@@ -53,7 +54,7 @@ export async function verifyRooms(browser:Browser,out:string,free:()=>Promise<nu
   const db=database(':memory:')
   const ledger=new Ledger(db,extension,info.release,models)
   const seed=extension.initial() as State
-  ledger.mount('local','seed',{...seed,prologueSeen:true,game:{...seed.game,run:{...seed.game.run,items}}})
+  ledger.mount('local','seed',{...seed,prologueSeen:true,game:{...seed.game,run:{...seed.game.run,items,proactiveGreetSlots:{slice:seed.game.run.slice,outing:true}}}})
   const port=await free()
   const site=await serveStage(ledger,info,{root,surfaceRoot,port,surfacePort:await free(),inspector:true,vocabulary:inspector})
   const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'})

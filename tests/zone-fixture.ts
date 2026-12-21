@@ -44,7 +44,7 @@ export function asDiningHistory(db:ReturnType<typeof database>) {
 export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, beforeSettlement?:()=>Promise<void>, beforeWriter?:()=>void) {
   const surfaceRoot = resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root = resolve(surfaceRoot,'dist-koma/lutie.koma-app')
-  const {extension,info,inspector} = await loadApp(root,options)
+  const {extension,info,inspector,samples} = await loadApp(root,options)
   const agent=extension.agent!
   const previewApp={...extension,agent:{...agent, projectWriter(...args:Parameters<typeof agent.projectWriter>) {
     const spec=agent.projectWriter(...args), mode=args[2].mode
@@ -78,7 +78,9 @@ export async function zoneFixture(options:Parameters<typeof loadApp>[1]={}, befo
       return ask('add_zone_note',{text})
     }
     const mode=entering?'opening':'continue'
+    const sampleBrief=(samples.gm.openScene.input as {brief:Record<string,unknown>}).brief
     return ask('run_writer',{presetId:mode,mode,decision:mode,brief:entering ? {
+      ...sampleBrief,
       focus:'光',relatedStars:['光','水'],direction:'从杯底经过的亮纹开始。',tone:'轻声',
     }:null})
   },async args=>{

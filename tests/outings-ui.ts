@@ -12,13 +12,10 @@ import { Ledger } from '../packages/server/src/ledger'
 import { currentTask, mockModels, response } from '../packages/server/src/model-fixture.test-support'
 import { serveStage } from '../packages/server/src/site'
 
-// Carry trips settle their pressure on return. Solo errands charge on departure.
+// Solo errands charge on departure; restored legacy carry trips settle on return.
 const routes = [
-  ['street','carry',100,48,'picture-leaf','living'],
-  ['shoal','carry',100,48,'ether-sand','support'],
-  ['institute','carry',100,49,'twin-sample','support'],
-  ['shoal','solo',100,41,'sand-glass','office'],
-  ['institute','solo',100,41,'mimic-sample','support'],
+  ['shoal','solo',100,41,'ocean-shell','pool'],
+  ['institute','solo',100,41,'field-scope','living'],
   ['street','solo',100,41,'caramel-cup','dining'],
 ] as const
 type State = {game:{run:{
@@ -31,13 +28,62 @@ type State = {game:{run:{
 
 export async function verifyOutings(browser:Browser,out:string,free:()=>Promise<number>) {
   const report:unknown[]=[]
-  for (const mode of ['carry','solo'] as const) await verifyRoutes(browser,out,free,mode,report)
+  await verifyRoutes(browser,out,free,'solo',report)
+  await verifyLegacyCarry(browser,out,free,report)
   await writeFile(join(out,'outings.json'),JSON.stringify(report,null,2))
+}
+async function verifyLegacyCarry(browser:Browser,out:string,free:()=>Promise<number>,report:unknown[]) {
+  const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
+  const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
+  const {extension,info,inspector}=await loadApp(root)
+  const {withCarrier,paidCarry}=await import(pathToFileURL(join(surfaceRoot,'tests/carrier-fixture.mjs')).href)
+  const {playScene}=await import(pathToFileURL(join(root,'prototype/js/runtime/game/engine-v3.js')).href)
+  const restored=playScene(paidCarry(withCarrier(),'shoal','narrative'))
+  const db=database(':memory:')
+  const ledger=new Ledger(db,extension,info.release)
+  ledger.mount('local','seed',{game:restored,prologueSeen:true})
+  const view=()=>ledger.view('local')
+  const read=()=> (ledger.readCheckpoint(view().checkpointId) as State).game.run
+  const port=await free()
+  const site=await serveStage(ledger,info,{root,surfaceRoot,port,surfacePort:await free(),inspector:true,vocabulary:inspector})
+  const page=await browser.newPage({viewport:{width:1600,height:900},reducedMotion:'reduce'})
+  page.setDefaultTimeout(16000)
+  const f=page.frameLocator('iframe')
+  const advance=()=>f.locator('#dialog.is-ready').press('ArrowRight')
+  const choices=f.locator('#choices.is-open')
+  const send=async(action:string,trigger:()=>Promise<void>)=>{
+    const network=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action===action)
+    const [result]=await Promise.all([network,trigger()])
+    assert.equal(result.status(),200,action+' '+await result.text())
+  }
+  try {
+    await page.goto('http://127.0.0.1:'+port+'/?view=play')
+    await f.locator('[data-title-action="enter"]').click()
+    await f.locator('#stage[data-room="shoal"][data-art]').waitFor()
+    const script=read().turn!.script
+    for(const [i,beat] of script.beats.entries()) {
+      if(i) await advance()
+      await f.locator('#whisper').filter({hasText:beat.text}).waitFor()
+    }
+    await choices.waitFor()
+    await send('chooseOuting',()=>choices.locator('.choice:visible').first().click())
+    await advance()
+    await f.locator('#whisper').filter({hasText:script.close[0].text}).waitFor()
+    await send('completeOuting',advance)
+    await f.locator('#ledgerEnter').waitFor()
+    assert.equal(read().items.length,restored.run.items.length+1)
+    report.push({legacyCarry:'shoal',completed:true,item:read().items.at(-1)?.templateId})
+  } finally {
+    await page.close()
+    site.hostServer.close()
+    site.surfaceServer?.close()
+    db.close()
+  }
 }
 async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,travel:'carry'|'solo',report:unknown[]) {
   const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
-  const {extension,info,inspector}=await loadApp(root)
+  const {extension,info,inspector,samples}=await loadApp(root)
   let calls=0, writer='', seasonItem='', itemId=''
   let pauseSettlement:Promise<void>|undefined
   const ask=(toolName:string,input:unknown)=>response([{type:'tool-call',toolName,toolCallId:randomUUID(),input:JSON.stringify(input)}])
@@ -53,8 +99,9 @@ async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,
       return ask('commit_scene_settlement',{title:'餐厨',
         episodes:[{id:'cup',title:'浅杯',recognizedItemId:itemId,startTurn:1,endTurn:2,summary:'她认识了它。',deltas:[]}]})
     }
+    const sampleBrief=(samples.gm.openScene.input as {brief:Record<string,unknown>}).brief
     return ask('run_writer',{mode:'opening',presetId:'opening',decision:'opening',
-      brief:{focus:'光',relatedStars:['光'],direction:'看看桌上',tone:'轻声'}})
+      brief:{...sampleBrief,focus:'光',relatedStars:['光'],direction:'看看桌上',tone:'轻声'}})
   },async args=>{
     calls++
     writer=JSON.stringify(args.prompt)
@@ -170,7 +217,8 @@ async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,
         assert.equal(run.firstSolo,'pending')
         assert.equal(run.items.length, 1)
         assert.deepEqual([item.templateId, item.room], [templateId, room])
-        assert.match(await f.locator('[data-map-action="enter-room"]').innerText(), new RegExp('携「' + item.name + '」'))
+        assert.match(await f.locator('[data-map-action="enter-room"]').innerText(), [...item.name].length > 9 ? /携所选信物进入/ : new RegExp('携「' + item.name + '」'))
+        await f.locator('[data-relic-id="' + item.id + '"].is-on').filter({ hasText: item.name }).waitFor()
         assert.equal(view().activeZone, null)
         assert.equal(calls, before)
         report.push({dest,mode,hyd,press,templateId,room,modelCalls:calls-before})
@@ -265,7 +313,7 @@ async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,
       assert.equal(read().turn!.presentedItemId,itemId)
     }
     await dining(true)
-    assert.match(writer,/浅杯里琥珀色的一层/)
+    assert.match(writer,/未入口就浮着暖香/)
     assert.match(writer,/亲手带进房递到露缇面前的是「法叶街的焦糖布丁」[\s\S]*露缇此刻尚未认识/)
     assert.doesNotMatch(writer,/caramel-cup/)
     const restoreDining=save('slot-3')
@@ -295,6 +343,16 @@ async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,
     }
     await season()
     assert.equal(seasonItem,'法叶街的焦糖布丁')
+    await f.locator('#archiveEntry').click()
+    await f.locator('[data-arch-tab="snapshots"]').click()
+    await f.locator('[data-snap-idx="0"]').click()
+    await f.locator('.memory-replay-trigger').click()
+    await f.locator('#stage[data-memory-replay]').waitFor()
+    await f.locator('#dialog.is-ready').waitFor()
+    await shot('replay')
+    await f.locator('#memoryReplayExit').click()
+    await f.locator('#stage[data-mode="archive"]').waitFor()
+    await page.keyboard.press('Escape')
     await dining()
     assert.match(writer,/法叶街的焦糖布丁/)
     assert.deepEqual(errors,[])

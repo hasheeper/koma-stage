@@ -164,7 +164,7 @@ async function twoRuns() {
   ledger.mount('local','initial')
   await issue('prologueSeen')
   for(let slice=5;slice<=42;slice++) await season(slice)
-  const first=index(f,187)
+  const first=index(f,190)
   const previous=first.main[0].executionId
   const ui=await host(f)
   const {page,requests,stream}=ui
@@ -201,7 +201,10 @@ async function twoRuns() {
     assert.deepEqual(view().branches,before.branches)
     await page.frameLocator('iframe').locator('#stage[data-route="play"]:not([data-routing])').waitFor()
     const n=requests.length
-    await issue('claimInstrument',{id:game().run.research.eligible[0]})
+    const nextAir=f.run().air==='still'?'mist':'still'
+    const airRes=await issue('selectAir',{air:nextAir})
+    assert.equal(airRes.receipt.floorId,null)
+    assert.equal(f.run().air,nextAir)
     await delay(200)
     assert.equal(requests.length,n)
     await issue('enterScene',{room:'pool'})
@@ -221,7 +224,7 @@ async function twoRuns() {
     await issue('openSceneWeb')
     await issue('finishSceneSeason')
     for(let slice=6;slice<=42;slice++) await season(slice)
-    assert.equal(db.prepare('SELECT count(*) n FROM floors').get()?.n,381)
+    assert.equal(db.prepare('SELECT count(*) n FROM floors').get()?.n,384)
     const end=index(f,190)
     assert.equal(end.main.length,76)
     await ui.cold()

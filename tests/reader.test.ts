@@ -35,7 +35,7 @@ it('reads native placement directly even without an event stream; requests and r
   expect(rows.order.find(r=>r.kind==='note')?.tag).toBe('@D1 · GM场记')
   expect(rows.order.find(r=>r.kind==='history')?.excerpt).toBe('第 1 轮')
   expect(rows.order.flatMap(row=>row.mounts ?? [])).toContainEqual(expect.objectContaining({title:'本轮尾锚',tag:'@D0 · USER'}))
-  expect(rows.order.find(row=>row.title.startsWith('两步思维链'))).toMatchObject({tag:'SYS',text:expect.stringContaining('<think_format>')})
+  expect(rows.order.flatMap(row=>row.mounts ?? []).find(row=>row.title.startsWith('两步思维链'))).toMatchObject({tag:'@D0 · USER',text:expect.stringContaining('<think_format>')})
   expect(rows.order.at(-1)).toMatchObject({title:'本轮收束',tag:'SYS'})
   const request=turn.events.find(e=>e.seq===page.contextSeq)!
   expect(writerMessages(turn,page,'writer')).toEqual(object(request.data).messages)

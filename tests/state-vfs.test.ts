@@ -97,7 +97,7 @@ it('projects a fresh season into the real GM and Writer requests without copying
     const writer = events.find(e=>e.kind==='writer_request')!.data
     const sent = z.object({messages:z.array(z.object({content:z.string()}))}).parse(writer)
     const text = sent.messages.map(m=>m.content).join('\n')
-    expect(context.世界书).toHaveLength(4)
+    expect(context.世界书).toHaveLength(3)
     for (const note of context.世界书) expect(text.split(note)).toHaveLength(2)
     for (const star of context.活星) {
       expect(text).toContain(star.质地)
@@ -109,7 +109,7 @@ it('projects a fresh season into the real GM and Writer requests without copying
       expect(view).not.toMatch(/远处署名|远端印章/)
       expect(view).not.toContain(run.history[0].choice)
     }
-    expect(text).toContain('琥珀色')
+    expect(text).toContain('琥珀')
     expect(text).not.toMatch(/焦糖布丁|caramel-cup|cup-1|酝酿线索|导演备忘甲|spectrum|reinforcement/)
     const checkpoint = ledger.readCheckpoint(receipt.checkpointId)
     expect(Object.keys(checkpoint as object).sort()).toEqual(['game','prologueSeen','zone'])

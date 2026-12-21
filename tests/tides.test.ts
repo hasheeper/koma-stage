@@ -56,7 +56,7 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
         if(slice===33) expect(before.run.tides).toEqual(startTides(before.run.web))
         budgets.push(decayBudget(slice,before.run.tides))
       }
-      if(slice===42) await issue('respondScene',{pick:{kind:'lookback'}})
+      if(slice===42) await expect(issue('respondScene',{pick:{kind:'lookback'}})).rejects.toBeDefined()
       const close=await issue('respondScene',{pick:{kind:'close'}})
       const confirm=command(ledger,'completeScene',{decisionId:close.receipt.clientRequestId})
       await ledger.execute(confirm)
@@ -78,14 +78,14 @@ it('settles ten tides exactly once from slice 32 to summary, including both late
       const hud=E.readGame(read())
       expect(current().view).toMatchObject({hud:{decay:hud.decay}})
     }
-    expect(budgets).toEqual([5,5,6,8,9,9,10,10,9,7])
+    expect(budgets).toEqual([5,4,6,7,8,8,8,7,6,4])
     expect(broken.length).toBeGreaterThan(0)
     expect(lost.length).toBeGreaterThan(0)
     for (const id of lost) expect(ledger.blame('local','/graph/nodes/'+id).at(-1))
       .toMatchObject({source:'scene',payload:{before:{alive:true},after:{alive:false}}})
     for (const id of broken) expect(ledger.blame('local','/graph/edges/'+id).at(-1))
       .toMatchObject({source:'scene',payload:{before:{status:'live'},after:{status:'broken'}}})
-    expect(read().run).toMatchObject({phase:'summary',slice:42,caseRecalled:true})
+    expect(read().run).toMatchObject({phase:'summary',slice:42,caseRecalled:false})
     expect(read().run.snapshots).toHaveLength(38)
     expect(ledger.history('local').filter(f=>f.action==='commit_scene_settlement')).toHaveLength(11)
   } finally {db.close()}

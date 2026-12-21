@@ -43,9 +43,13 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
       if(confirm) await accept()
     })
   }
-  const closeScene=async()=>{
+  const closeScene=async(ritual=false)=>{
     await choices.waitFor()
-    await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
+    if (ritual) {
+      await send('respondScene',()=>choices.locator('.choice:visible').first().click())
+    } else {
+      await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
+    }
     await f.locator('#whisper').filter({hasText:'明天再来看它'}).waitFor()
     await send('completeScene',advance)
   }
@@ -73,19 +77,12 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     assert.equal(run().recognitions?.[0]?.itemId,run().items[0].id)
     await f.locator('#mapEntry').click()
     await f.locator('[data-map-action="open-outing"]').click()
-    await f.locator('[data-outing-mode="carry"]').click()
     await f.locator('[data-outing-dest="shoal"]').click()
     await f.locator('[data-map-action="depart-outing"]').click()
     await send('departOuting',accept)
-    const script=run().turn!.script
-    for(const [i,beat] of script.beats.entries()) {
-      if(i) await advance()
-      await f.locator('#whisper').filter({hasText:beat.text}).waitFor()
-    }
-    await send('chooseOuting',()=>choices.locator('.choice:visible').first().click())
-    await advance()
-    await f.locator('#whisper').filter({hasText:script.close[0].text}).waitFor()
-    await send('completeOuting',advance)
+    await f.locator('[data-map-action="enter-room"]').click()
+    await send('openScene',accept)
+    await closeScene()
     await finish()
 
     console.log('next-run: ten tides and non-empty seal')
@@ -104,7 +101,7 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await core.click()
     await shot('seal')
     await send('openEnding',()=>f.locator('#restartRun').click())
-    await closeScene()
+    await closeScene(true)
     await summary.locator('.folio-back').waitFor()
     const first=run().ending!
     assert.equal(first.stage.stageId,'UNCLASSIFIED')
@@ -118,10 +115,10 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     assert.equal(view().branchId,branch)
     assert.equal(run().runIndex,2)
     assert.equal(run().cradle[0].coreId,first.coreIds[0])
-    assert.equal(run().research.eligible.length,3)
+    assert.equal(run().research.eligible.length,0)
     const opening=view().checkpointId
 
-    console.log('next-run: six slots and three instruments')
+    console.log('next-run: six slots and state-only climate switch')
     const folio=f.locator('#saveFolio')
     await f.locator('#folioEntry').click()
     await folio.getByRole('tab',{name:'存入'}).click()
@@ -133,17 +130,13 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await shot('folio')
     await page.keyboard.press('Escape')
     await f.locator('#mapEntry').click()
-    await f.locator('#map.has-model .callout[data-zone="1"]').click()
     const before=calls()
-    const tools=run().research.eligible
-    for(const id of tools) {
-      const tool=f.locator('[data-instrument="'+id+'"]')
-      const receipt=await send('claimInstrument',()=>tool.click())
-      assert.equal(receipt.floorId,null)
-      await f.locator('[data-instrument="'+id+'"]:disabled').waitFor()
-    }
+    const initialAir=run().air
+    const nextAir=initialAir==='still'?'mist':'still'
+    const airReceipt=await send('selectAir',()=>f.locator('button[data-air="'+nextAir+'"]').click())
+    assert.equal(airReceipt.floorId,null)
     assert.equal(calls(),before)
-    assert.deepEqual(run().research.claimed,tools)
+    assert.equal(run().air,nextAir)
     await shot('instruments')
     const claimed=view().checkpointId
     await page.goto(origin+'?work=0')
@@ -161,7 +154,7 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await playing.waitFor()
     assert.equal(view().checkpointId,opening)
     assert.notEqual(view().branchId,branch)
-    assert.deepEqual(run().research.claimed,[])
+    assert.equal(run().air,initialAir)
     await f.locator('#folioEntry').click()
     await folio.getByRole('tab',{name:'读取'}).click()
     await folio.getByRole('button',{name:'读取留影 02'}).click()
@@ -171,7 +164,7 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     await f.locator('#stage[data-mode="observe"]').waitFor()
     assert.equal(view().branchId,branch)
     assert.equal(view().checkpointId,claimed)
-    assert.deepEqual(run().research.claimed,tools)
+    assert.equal(run().air,nextAir)
 
     // Both snapshots remain usable when reading in place moves the same head back and forward.
     const branches=view().branches
@@ -213,7 +206,7 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     assert.equal(run().cradle[0].status,'awakened')
     assert.equal(view().branchId,branch)
     assert.deepEqual(errors,[])
-    await writeFile(join(out,'next-run.json'),JSON.stringify({opening,claimed,first,tools,cycle:run().cycle,
+    await writeFile(join(out,'next-run.json'),JSON.stringify({opening,claimed,first,air:run().air,cycle:run().cycle,
       slice:run().slice,cradle:run().cradle,slots:ledger.readFolio('local').slots.map(s=>s.summary.label)},null,2))
   } catch(error) {
     console.error('next-run',errors,run().runIndex,run().slice,run().phase)

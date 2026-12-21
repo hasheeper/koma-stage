@@ -24,7 +24,7 @@ type State = {game:{run:{
 export async function verifyTides(browser:Browser,out:string,free:()=>Promise<number>) {
   const surfaceRoot=resolve(process.env.LUTIE_ROOT ?? '../project-lutie')
   const root=join(surfaceRoot,'dist-koma/lutie.koma-app')
-  const {extension,info,inspector}=await loadApp(root)
+  const {extension,info,inspector,samples}=await loadApp(root)
   const {playSample}=await import(pathToFileURL(join(surfaceRoot,'prototype/js/v3-play-samples.js')).href)
   const report=[]
   for(const scenario of ['decay-buds','reunion','instinct']) {
@@ -40,8 +40,9 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
       if(event.action==='commit_scene_settlement') return ask('commit_scene_settlement',{
         title:'观察窗',episodes:[{id:'one',title:'窗边',startTurn:1,endTurn:context.本场.总轮数,summary:'窗边',deltas:[]}],
       })
+      const sampleBrief=(samples.gm.openScene.input as {brief:Record<string,unknown>}).brief
       return ask('run_writer',{mode:'opening',presetId:'opening',decision:'opening',
-        brief:{focus:'光',relatedStars:['光'],direction:'观察窗',tone:'轻声'}})
+        brief:{...sampleBrief,focus:'光',relatedStars:['光'],direction:'观察窗',tone:'轻声'}})
     },async args=>{
       if(profile==='fast') {
         if(++fast===1) throw new Error('offline')
@@ -139,20 +140,8 @@ export async function verifyTides(browser:Browser,out:string,free:()=>Promise<nu
       else if(!last) assert.equal(scene,'reunion-'+read().cradle[0].coreId)
       else assert.equal(scene,'pool-42')
       const lookback=f.locator('#sceneLookback')
-      assert.equal(await lookback.isVisible(),last)
+      assert.equal(await lookback.isVisible(),false)
       await shot(scenario)
-      if(last) {
-        const before=view().checkpointId
-        await lookback.click()
-        await cancel()
-        assert.equal(view().checkpointId,before)
-        await lookback.click()
-        await send('respondScene',accept)
-        await choices.waitFor()
-        assert.match(writer,/Yuma\s*已在池边提起水箱回望/)
-        assert.equal(read().caseRecalled,true)
-        assert.equal(await lookback.isVisible(),false)
-      }
       await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
       await send('completeScene',()=>f.locator('#dialog.is-ready').press('ArrowRight'))
       await f.locator('#ledgerEnter').waitFor()

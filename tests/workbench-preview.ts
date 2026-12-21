@@ -11,7 +11,7 @@ import { serveStage } from '../packages/server/src/site'
 
 const surfaceRoot = resolve(process.env.LUTIE_ROOT ?? '../project-lutie'),
   root = join(surfaceRoot, 'dist-koma/lutie.koma-app')
-const { extension, info, inspector } = await loadApp(root)
+const { extension, info, inspector, samples } = await loadApp(root)
 let seed = true
 const failingLine = '露缇，能再让我看看杯底那圈光吗？'
 const ask = (name: string, input: unknown) =>
@@ -34,16 +34,18 @@ const models = mockModels(
         : JSON.stringify(event?.payload).includes('回去休息')
           ? 'close'
           : 'continue'
+    const sampleBrief = (samples.gm.openScene.input as { brief: Record<string, unknown> }).brief
     return ask('run_writer', {
       presetId: mode,
       mode,
       decision: mode,
-      brief: {
+      brief: mode === 'opening' ? {
+        ...sampleBrief,
         focus: '光',
         relatedStars: ['光', '水'],
         direction: '从浅杯底的一圈亮纹起笔，让露缇先用手试一试。',
         tone: '轻轻的，好像怕惊动什么。',
-      },
+      } : null,
     })
   },
   async (args) => {
@@ -69,11 +71,11 @@ const state = z
 const { drawOutingItem } = await import(
   pathToFileURL(join(root, 'prototype/js/runtime/game/outings.js')).href
 )
-const item = drawOutingItem('street', 'solo', { slice: state.game.run.slice - 1, heldItems: [] })
+const item = drawOutingItem('street', 'solo', { slice: state.game.run.slice, heldItems: [] })
 ledger.mount('local', 'seed', {
   ...state,
   prologueSeen: true,
-  game: { ...state.game, run: { ...state.game.run, items: [item] } },
+  game: { ...state.game, run: { ...state.game.run, items: [item], proactiveGreetSlots: { slice: state.game.run.slice, outing: true } } },
 })
 async function issue(action: string, payload: Json) {
   const s = ledger.view('local')

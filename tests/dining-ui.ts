@@ -71,8 +71,9 @@ const provider=createServer(async (req,res)=>{
       if(request.reasoning_effort!=='none') return rejectProvider(res,400,"Function tools with reasoning_effort are not supported in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.")
     }
     const mode=event.action==='openScene'?'opening':'continue'
+    const sampleBrief=(samples.gm.openScene.input as {brief:Record<string,unknown>}).brief
     let name='run_writer', args:unknown={mode,presetId:mode,decision:mode,brief:mode==='opening'
-      ? {focus:'光',relatedStars:['光'],direction:'轻碰杯沿',tone:'轻声'}:null}
+      ? {...sampleBrief,focus:'光',relatedStars:['光'],direction:'轻碰杯沿',tone:'轻声'}:null}
     if(event.action==='commit_scene_settlement') {
       await settlementGate
       if(declineSettlement) {declineSettlement=false;return rejectProvider(res,429,rateLimit)}
@@ -119,8 +120,8 @@ const ledger=new Ledger(db,extension,info.release,live ? modelRunner(readBinding
 const start=extension.initial() as {game:{run:{slice:number;items:unknown[]}}}
 // Select a real inventory instance through the room's tray before the common fork point.
 const {drawOutingItem}=await import(pathToFileURL(join(pack,'prototype/js/runtime/game/outings.js')).href)
-const carried=z.object({id:z.string()}).passthrough().parse(drawOutingItem('street','solo',{slice:start.game.run.slice-1,heldItems:[]}))
-ledger.mount('local','seed',{...start,prologueSeen:true,game:{...start.game,run:{...start.game.run,items:[carried]}}})
+const carried=z.object({id:z.string()}).passthrough().parse(drawOutingItem('street','solo',{slice:start.game.run.slice,heldItems:[]}))
+ledger.mount('local','seed',{...start,prologueSeen:true,game:{...start.game,run:{...start.game.run,items:[carried],proactiveGreetSlots:{slice:start.game.run.slice,outing:true}}}})
 const hp=await free(), sp=await free()
 const site=await serveStage(ledger,info,{root:pack,surfaceRoot:root,port:hp,surfacePort:sp,inspector:true,vocabulary:inspector})
 const beat=z.object({text:z.string()})
@@ -189,7 +190,7 @@ async function runTurn(action:string,trigger:()=>Promise<void>) {
     assert.equal(input?.role,'user')
     assert.ok(input.content.includes('本轮指定 '+expected))
     if(expected!=='whisper') {
-      assert.ok(body.messages.some(m=>m.role==='system' && m.content.includes('<think_format>')))
+      assert.ok(body.messages.some(m=>m.role==='user' && m.content.includes('<think_format>')))
     }
     assert.equal('tools' in body,false)
   }

@@ -62,7 +62,7 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
       save('slot-4','已归档')
       const first=game().profile
       expect(first.wildArchive).toHaveLength(1)
-      expect(first.researchFacts).toEqual(['dried_out','outing_strain','cycle_7_decay'])
+      expect(first.researchFacts).toEqual(['dried_out','cycle_7_decay'])
       expect(first.cabinet).toMatchObject([{name:'回声',isMind:true,parentAnchors:['水','光']}])
       const id=first.cabinet[0].id
       expect(ledger.blame('local','/cabinet/'+id)).toMatchObject([{source:'run',op:'add'}])
@@ -87,32 +87,29 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
       expect(ledger.blame('local','/cradle/'+id)).toMatchObject([{source:'run',op:'add',checkpointId:view().checkpointId}])
       const opening=save('slot-5','观测起点')
       expect(game().profile).toEqual(first)
-      const tools=run().research.eligible
-      expect(tools).toEqual(['local_mist_seat','soundproof_carrier','ether_tuning_fork'])
-      for(const id of tools) {
-        const {receipt}=await issue('claimInstrument',{id})
-        expect(receipt.floorId).toBeNull()
-        const here=view().checkpointId
-        await expect(issue('claimInstrument',{id})).rejects.toMatchObject({code:'INVALID_ACTION'})
-        expect(view().checkpointId).toBe(here)
-      }
+      expect(run().research.eligible).toEqual([])
+      const initialAir=run().air
+      const nextAir=initialAir==='still'?'mist':'still'
+      const {receipt}=await issue('selectAir',{air:nextAir})
+      expect(receipt.floorId).toBeNull()
+      expect(run().air).toBe(nextAir)
       expect(calls()).toBe(before)
-      const claimed=view()
+      const changed=view()
       const reset=(await issue('resetRun')).snapshot
       expect(reset.checkpointId).toBe(opening.checkpointId)
       expect(ledger.readEpisode('local',recent[0].episodeId)).toBeUndefined()
       expect(ledger.blame('local','/cradle/'+id)).toHaveLength(1)
-      expect(reset.branchId).not.toBe(claimed.branchId)
-      expect(run().research.claimed).toEqual([])
-      await issue('switch',{branchId:claimed.branchId})
-      expect(view().checkpointId).toBe(claimed.checkpointId)
-      expect(run().research.claimed).toEqual(tools)
+      expect(reset.branchId).not.toBe(changed.branchId)
+      expect(run().air).toBe(initialAir)
+      await issue('switch',{branchId:changed.branchId})
+      expect(view().checkpointId).toBe(changed.checkpointId)
+      expect(run().air).toBe(nextAir)
       await issue('newObservation')
       expect(view().checkpoints).toHaveLength(1)
       expect(ledger.recentEpisodes('local')).toEqual([])
       expect(ledger.blame('local','/cradle/'+id)).toMatchObject([{source:'run',op:'add',checkpointId:view().checkpointId}])
-      expect(run()).toMatchObject({runIndex:2,slice:5,cradle:[{coreId:id,status:'submerged'}],research:{eligible:tools,claimed:[]}})
-      await issue('switch',{branchId:claimed.branchId})
+      expect(run()).toMatchObject({runIndex:2,slice:5,air:initialAir,cradle:[{coreId:id,status:'submerged'}],research:{eligible:[],claimed:[]}})
+      await issue('switch',{branchId:changed.branchId})
     }
     expect(slices).toBe(76)
     const archivedRuns=db.prepare(`SELECT DISTINCT c.runStart FROM summaries s
@@ -129,9 +126,8 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
     const second=save('slot-6','已归档')
     expect(ledger.readFolio('local').slots).toHaveLength(6)
     await issue('newObservation')
-    expect(run()).toMatchObject({runIndex:3,slice:5,cradle:[],research:{claimed:[]}})
-    expect(run().research.eligible).toHaveLength(3)
-    await issue('claimInstrument',{id:'ether_tuning_fork'})
+    expect(run()).toMatchObject({runIndex:3,slice:5,cradle:[],research:{eligible:[],claimed:[]}})
+    await issue('selectAir',{air:run().air==='still'?'mist':'still'})
     const old=ledger.readFolio('local').slots.find(s=>s.id==='slot-3')!
     const target={branchId:old.branchId,expectedHead:archive.checkpointId,checkpointId:old.checkpointId,slot:old.id,version:old.version}
     const fork=ledger.mount('local','launcher',undefined,{...target,fork:true})

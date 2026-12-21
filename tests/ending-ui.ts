@@ -18,8 +18,8 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
   const report=[]
   for (const [sample,intent,room,theme] of [
     ['finale','release','shoal','fog-sea'],
-    ['finale','keep','living','lamplight'],
-    ['finale-wild','none','office','wild-memory'],
+    ['finale','keep','wetdeck','lamplight'],
+    ['finale-wild','none','','wild-memory'],
     ['finale-still','none','','still-water'],
   ]) {
     console.log('ending',theme)
@@ -38,7 +38,7 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
       return response([{type:'tool-call',toolName:call.tool,toolCallId:randomUUID(),input:JSON.stringify(input)}])
     },async args=>{
       const prompt=JSON.stringify(args.prompt)
-      const mode=prompt.includes('本轮指定 close')?'close':prompt.includes('本轮指定 continue')?'continue':'opening'
+      const mode=prompt.includes('本轮指定 close')||prompt.includes('closing')?'close':prompt.includes('本轮指定 continue')?'continue':'opening'
       if (wild && mode!=='opening') throw Error('offline')
       return response([{type:'text',text:samples.writer[mode]}])
     })
@@ -106,27 +106,21 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
         await checkShot()
         assert.equal(view().checkpointId,checkpoint)
         if (wild) {
-          const input=f.getByPlaceholder('此刻，我想……')
-          await input.fill('再看一眼')
-          await input.press('Enter')
+          assert.equal(await f.getByPlaceholder('此刻，我想……').isVisible(),false)
+          assert.equal(await f.getByRole('button',{name:'主动合上手记'}).isVisible(),false)
+          await choice.locator('.choice:visible').first().click()
           const local=f.getByRole('button',{name:'使用舞台底本收尾'})
-          const cancel=f.locator('#actionConfirm [data-answer="cancel"]')
-          await cancel.waitFor()
-          assert.equal(await local.count(),0)
-          await cancel.click()
-          assert.equal(await input.inputValue(),'再看一眼')
-          await f.getByRole('button',{name:'主动合上手记'}).click()
           await local.waitFor()
+          const fallbackClose=page.waitForResponse(r=>r.url().endsWith('/api/command') && r.request().postDataJSON()?.action==='respondSceneLocally')
           await local.click()
-          await f.locator('#whisper').filter({hasText:'归档表'}).waitFor()
+          assert.equal((await fallbackClose).status(),200)
           const turn=read().turn
-          assert.equal(turn.choice,turn.script.beats.at(-1).choices.length)
-          const closing=turn.script.exitChoice.then
+          const closing=turn.script.beats.at(-1).choices[turn.choice].then
           for(const beat of closing) {
             await f.locator('#whisper').filter({hasText:beat.text}).waitFor()
             await next()
           }
-        } else {
+        } else if (intent==='keep') {
           await choice.getByText('翻过手掌',{exact:true}).click()
           await f.locator('#whisper').filter({hasText:'我向露缇伸出手。'}).waitFor()
           await next()
@@ -135,6 +129,14 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
           await f.locator('#whisper').filter({hasText:'明天再来看它'}).waitFor()
           await next()
           if (skipNote) await f.getByRole('button',{name:'使用本地手记继续'}).click()
+        } else {
+          // Two-beat monologue/montage finale closes in a single player gesture.
+          assert.equal(await f.getByPlaceholder('此刻，我想……').isVisible(),false)
+          assert.equal(await f.getByRole('button',{name:'主动合上手记'}).isVisible(),false)
+          assert.equal(await choice.locator('.choice:visible').count(),2)
+          await choice.getByText('慢慢放低透明玻璃盒，让海水漫进盒口',{exact:true}).click()
+          await f.locator('#whisper').filter({hasText:'明天再来看它'}).waitFor()
+          await next()
         }
       } else {
         await f.locator('#stage[data-memory-replay]').waitFor()
@@ -145,7 +147,7 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
       const {ending,slice}=read()
       assert.equal(slice,42)
       assert.equal(ending.stage.visualTheme,theme)
-      if(wild) assert.equal(ending.decisions.at(-1).label,'合上手记')
+      if(wild) assert.equal(ending.decisions.at(-1).label,'翻过手掌')
       assert.equal(ledger.history('local').filter(row=>row.action==='reserveEnding').length,1)
       assert.equal(view().activeZone,null)
       await shot('record')

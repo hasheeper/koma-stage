@@ -118,7 +118,7 @@ it('refuses suppress on the carried instance and keeps the two viewpoints in the
     expect(results[0].data).toMatchObject({value:{accepted:false,unavailable:path}})
     expect(results[1].data).toMatchObject({value:{accepted:true}})
     expect(writer).toMatch(/亲手带进房递到露缇面前的是「法叶街的焦糖布丁」[\s\S]*露缇此刻尚未认识/)
-    expect(writer).toContain('浅杯里琥珀色的一层')
+    expect(writer).toContain('未入口就浮着暖香')
     expect(writer).not.toMatch(/caramel-cup|silver-spoon|小银勺/)
   } finally {db.close()}
 })

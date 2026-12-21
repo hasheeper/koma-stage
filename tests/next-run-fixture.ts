@@ -15,13 +15,16 @@ type Game = {
     wildArchive:Archive[], canonArchive:Record<string,Archive[]>,
   }
   run:{
-    runIndex:number, slice:number, cycle:number, phase:string, inspiration:number,
+    runIndex:number, slice:number, cycle:number, phase:string, air:string, inspiration:number,
     history:{slice:number,changes:string[],room:string}[], snapshots:unknown[],
     items:{id:string}[], firstSolo:string, recognitions?:{itemId:string}[],
     lastDecay?:{slice:number}, ending:Archive|null,
     research:{eligible:string[],claimed:string[]},
     cradle:{coreId:string,status:string,usedAnchors:string[],awakenedNodeId?:string}[],
-    turn?:{script:{id:string,beats:{text:string}[],close:{text:string}[]}},
+    turn?:{
+      finale?:{endingGenre?:string,allowLutieSpeech?:boolean},
+      script:{id:string,beats:{text:string}[],close:{text:string}[]},
+    },
   }
 }
 
@@ -57,9 +60,14 @@ export async function nextRunFixture() {
     return ask('run_writer',samples.gm.openScene.input)
   },async args=>{
     calls++
-    const close=JSON.stringify(args.prompt).includes('本轮指定 close')
+    const prompt=JSON.stringify(args.prompt)
+    const close=prompt.includes('本轮指定 close') || prompt.includes('closing')
+    const silent=prompt.includes('严禁出现') || run().turn?.finale?.allowLutieSpeech===false
     const line=gift ? '焦糖布丁。' : '窗边。'
-    const text=close ? samples.writer.close : '<beat speaker="lutie">'+line+'</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>'
+    const text=silent
+      ? (close ? '<beat speaker="inner">水面渐渐平息。</beat><snapshot>水面渐渐平息。</snapshot><journal>水面渐渐平息。</journal>'
+        : '<beat speaker="inner">水面微微晃动。</beat><choices>[{"label":"静静看着","hint":"停下"}]</choices>')
+      : (close ? samples.writer.close : '<beat speaker="lutie">'+line+'</beat><choices>[{"label":"伸手","hint":"触碰"}]</choices>')
     return response([{type:'text',text}])
   }, 'native', archiveTestWindow)
   const ledger=new Ledger(db,extension,info.release,models)
@@ -71,7 +79,8 @@ export async function nextRunFixture() {
     return ledger.execute({...head,action,payload,expectedCheckpointId:head.checkpointId,clientRequestId:randomUUID()})
   }
   async function closeScene(finale=false) {
-    const close=await issue('respondScene',{pick:{kind:'close'}})
+    const ritual=finale && !!run().turn?.finale && run().turn!.finale!.endingGenre!=='dialogue'
+    const close=await issue('respondScene',{pick:ritual?0:{kind:'close'}})
     await issue('completeScene',{decisionId:close.receipt.clientRequestId})
     const expected=finale?'summary':'settle'
     for(let i=0;i<100 && run().phase!==expected;i++) {
@@ -85,11 +94,18 @@ export async function nextRunFixture() {
     assert.equal(before.phase,'brief')
     assert.equal(before.slice,slice)
     const first=before.runIndex===1
+    let anchorNodeId: string | undefined
     if(first && slice>=33) {
-      const {hud}=view().view as {hud:{nodes:{id:string,name:string}[],decay:{hitNodeIds:string[]}}}
+      const {hud}=view().view as {hud:{nodes:{id:string,name:string}[],decay:{hitNodeIds:string[]},
+        waning?:{targets:{id:string,anchored:boolean,guarded:boolean,willFade:boolean,frozen:boolean}[]}}}
       const echo=hud.nodes.find(node=>node.name==='回声')
       assert.ok(echo)
-      if(hud.decay.hitNodeIds.includes(echo.id)) await issue('lingerReview',{nodeId:echo.id})
+      const target=hud.waning?.targets.find(t=>t.id===echo.id)
+      if(slice===33 && !target?.anchored) {
+        anchorNodeId=echo.id
+      } else if(target?.anchored && !target.guarded && (target.willFade || target.frozen || hud.decay.hitNodeIds.includes(echo.id))) {
+        await issue('lingerReview',{nodeId:echo.id})
+      }
     }
     if(first && slice===9) await issue('selectAir',{air:'tide'})
     if(first && slice===11) await issue('selectAir',{air:'still'})
@@ -103,15 +119,19 @@ export async function nextRunFixture() {
       assert.equal(run().recognitions?.[0].itemId,gift)
       gift=undefined
     } else if(first && slice===10) {
-      await issue('departOuting',{dest:'shoal',mode:'carry'})
-      await issue('chooseOuting',{pick:0})
-      await issue('completeOuting')
+      await issue('departOuting',{dest:'shoal',mode:'solo'})
+      gift=run().items.at(-1)!.id
+      await issue('enterScene',{room:'pool',itemId:gift})
+      await issue('openScene')
+      await closeScene()
+      assert.equal(run().recognitions?.at(-1)?.itemId,gift)
+      gift=undefined
     } else {
       const reunion=before.cradle.find(slot=>slot.status==='ready_to_awaken')
-      // Visit the office after the dining room to exercise depletion before the first carrier trip.
+      // Visit the office after the dining room to exercise depletion before the second solo trip.
       const visits: Record<number,string> = {6:'dining',7:'dining',8:'office',9:'office'}
       const room=first ? visits[slice] ?? 'pool' : 'pool'
-      await issue('enterScene',reunion ? {coreId:reunion.coreId}:{room})
+      await issue('enterScene',reunion ? {coreId:reunion.coreId}:{room,...(anchorNodeId && {anchorNodeId})})
       await issue('openScene')
       await closeScene()
     }
