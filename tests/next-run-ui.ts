@@ -48,7 +48,8 @@ export async function verifyNextRun(browser:Browser,out:string,free:()=>Promise<
     if (ritual) {
       await send('respondScene',()=>choices.locator('.choice:visible').first().click())
     } else {
-      await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
+      await f.getByRole('button',{name:'主动合上手记'}).click()
+      await send('respondScene',accept)
     }
     await f.locator('#whisper').filter({hasText:'明天再来看它'}).waitFor()
     await send('completeScene',advance)

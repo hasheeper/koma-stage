@@ -126,6 +126,7 @@ export async function verifyEnding(browser:Browser,out:string,free:()=>Promise<n
           await next()
           await choice.waitFor()
           await f.getByRole('button',{name:'主动合上手记'}).click()
+          await f.getByRole('alertdialog').getByRole('button',{name:'合上手记'}).click()
           await f.locator('#whisper').filter({hasText:'明天再来看它'}).waitFor()
           await next()
           if (skipNote) await f.getByRole('button',{name:'使用本地手记继续'}).click()

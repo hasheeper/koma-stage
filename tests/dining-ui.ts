@@ -147,6 +147,10 @@ const f=page.frameLocator('iframe')
 const options=f.locator('#choices.is-open')
 const suggestion=f.getByRole('button',{name:'合上手记（休止建议）'})
 const leaveScene=f.getByRole('button',{name:'主动合上手记'})
+async function sayFarewell(trigger=leaveScene) {
+  await trigger.click()
+  await f.getByRole('alertdialog').getByRole('button',{name:'合上手记'}).click()
+}
 const advance=()=>f.locator('#dialog.is-ready').press('ArrowRight')
 const metrics:unknown[]=[]
 const sampleRows:unknown[]=[]
@@ -355,7 +359,7 @@ try {
   await page.mouse.move(760,200)
   await page.screenshot({path:join(out,'dining-choice.png')})
   if(!live) await page.screenshot({path:join(out,'dining-choice-detail.png'),clip:{x:1040,y:210,width:360,height:365}})
-  const end=await runTurn('respondScene',()=> (live ? leaveScene : suggestion).click())
+  const end=await runTurn('respondScene',()=>sayFarewell(live ? leaveScene : suggestion))
   if(!live) {
     const deadline=Date.now()+20000
     while(!ledger.history('local').some(row=>row.action==='commit_scene_settlement')) {
@@ -438,15 +442,18 @@ try {
   })
   assert.equal(spoken.turn?.closingDecisionId,undefined)
   await readPages(spoken.beats)
-  const sayFarewell=()=>leaveScene.click()
   declineFarewell=!live
   let farewell
   if (live) farewell=await runTurn('respondScene',sayFarewell)
   else {
     const before=current().checkpointId
+    // Wait for the inline indicator after the confirmation fades before rejecting the close.
+    farewellGate=new Promise(resolve=>{releaseFarewell=resolve})
     const failed=await sendAndWait('respondScene',async()=>{
       await sayFarewell()
       await f.locator('#dialog[data-agent-loading="true"]').waitFor()
+      releaseFarewell!()
+      farewellGate=undefined
     },500)
     await retryButton.waitFor()
     assert.equal(current().checkpointId,before)

@@ -326,7 +326,8 @@ async function verifyRoutes(browser:Browser,out:string,free:()=>Promise<number>,
       const gate=new Promise<void>(resolve=>{release=resolve})
       pauseSettlement=confirmFirst ? gate : undefined
       const settled=()=>ledger.history('local').find(f=>f.action==='commit_scene_settlement')
-      await send('respondScene',()=>f.getByRole('button',{name:'主动合上手记'}).click())
+      await f.getByRole('button',{name:'主动合上手记'}).click()
+      await send('respondScene',accept)
       if(!confirmFirst) {
         for(let n=0;n<100 && !settled();n++) await delay(30)
         assert.ok(settled())
