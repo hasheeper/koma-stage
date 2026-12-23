@@ -7,6 +7,8 @@ import { ModelSettings } from './model-settings'
 import { Ledger } from './ledger'
 import { Journal } from './journal'
 import { sampleModels } from './mock-models'
+import { Updates } from './updates'
+import { portOptions } from './instance'
 import { serveLibrary } from './site'
 
 const { values } = parseArgs({
@@ -14,8 +16,7 @@ const { values } = parseArgs({
     app: { type: 'string', multiple:true },
     surface: { type: 'string', multiple:true },
     'surface-url': { type: 'string', multiple:true },
-    port: { type: 'string', default: '4310' },
-    'surface-port': { type: 'string', default: '4311' },
+    ...portOptions,
     data: { type: 'string', default: '.stage' },
     play: { type: 'boolean' },
     models: { type:'string' },
@@ -42,11 +43,16 @@ const works=(values.app ?? []).map((path,index)=>{
     },
   }
 })
-const {hostServer,surfaceServers}=await serveLibrary(works,port,!values.play,db,settings)
-for (const signal of ['SIGINT', 'SIGTERM'] as const)
-  process.on(signal, () => {
-    for (const server of surfaceServers) server.close()
-    hostServer.close()
-    db.close()
-    process.exit(0)
-  })
+const updates=process.send && process.env.KOMA_BOOT ? new Updates(JSON.parse(process.env.KOMA_BOOT)) : undefined
+if (updates) process.on('message',data=>updates.onReady(data))
+const {hostServer,surfaceServers}=await serveLibrary(works,port,!values.play,db,settings,updates,()=>stop(75))
+function stop(code:number) {
+  for (const server of [hostServer,...surfaceServers]) {
+    server.close()
+    if ('closeAllConnections' in server) server.closeAllConnections()
+  }
+  db.close()
+  process.exit(code)
+}
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal,()=>stop(0))
+if (updates) process.on('disconnect',()=>stop(0))

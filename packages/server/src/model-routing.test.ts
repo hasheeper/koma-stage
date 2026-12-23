@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import { resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { Json } from '@koma/protocol'
+import { ModelKeys } from './model-keys'
 import { ModelSettings } from './model-settings'
 import { loadApp } from './app-package'
 import { Ledger } from './ledger'
@@ -68,7 +69,7 @@ it('freezes bindings at acceptance through GM, Writer and repair, then uses the 
       }),
     )
   })
-  const s = new ModelSettings(folder(), samples),
+  const s = new ModelSettings(folder(), samples, undefined, new ModelKeys(() => randomBytes(32))),
     a = provider('a', base.replace('/v1', '/a')),
     b = provider('b', base.replace('/v1', '/b'))
   a.toolTransport = 'native'

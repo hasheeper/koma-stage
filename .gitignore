@@ -1,5 +1,16 @@
 node_modules
 dist/
 .stage/
+.updates/
+/data/
+.stage.lock
+stage.sqlite*
+**/settings/models.json*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+model-key.v1
 test-results/
 .DS_Store

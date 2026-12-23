@@ -112,6 +112,7 @@ function material<S>(db:DatabaseSync,app:KomaApp<S>,line:Line,head:string) {
 
 export class Compactor<S> {
   private readonly active=new Map<string,Job>()
+  get busy() { return this.active.size > 0 }
   private readonly costs=new Map<boolean,number>()
   constructor(private db:DatabaseSync,private app:KomaApp<S>,private read:(id:string)=>S,
     private audit:Audit,private changed:(sessionId:string)=>void) {}

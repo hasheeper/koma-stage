@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsup src/main.ts src/preset-rule-worker.ts --format esm --clean",
+    "build": "tsup src/main.ts src/preset-rule-worker.ts src/launcher.ts src/update-package.ts --format esm --clean",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -15,14 +15,23 @@
     "@koma/protocol": "workspace:*",
     "ai": "^6.0.343",
     "hono": "5.0.0",
+    "semver": "^7.8.6",
+    "yauzl": "3.4.0",
     "zod": "4.6.7"
   },
   "exports": {
+    "./updates": {
+      "types": "./src/updates.ts"
+    },
     "./api": {
       "types": "./src/http.ts"
     },
     "./settings": {
       "types": "./src/settings-contract.ts"
     }
+  },
+  "devDependencies": {
+    "@types/semver": "^7.8.0",
+    "@types/yauzl": "^3.4.0"
   }
 }

@@ -1,0 +1,17 @@
+{
+  "stage": {
+    "icon": "/koma-stage.svg",
+    "links": [
+      { "label": "GitHub 仓库", "url": "https://github.com/hasheeper/koma-stage", "icon": "github" }
+    ]
+  },
+  "works": {
+    "lutie": {
+      "title": "Lutie · 光与水的孩子",
+      "icon": "/lutie.svg",
+      "links": [
+        { "label": "GitHub 仓库", "url": "https://github.com/hasheeper/project-lutie", "icon": "github" }
+      ]
+    }
+  }
+}

@@ -64,6 +64,9 @@ const provider = computed(() => draft.value.providers.find((p) => p.id === selec
 const saved = computed(() =>
   props.center.current.value?.providers.find((p) => p.id === selected.value),
 )
+function needsKey(p: Connection) {
+  return !p.apiKey && props.center.current.value?.providers.some(item => item.id === p.id && item.needsApiKey)
+}
 const changedElsewhere = computed(
   () => draft.value.expectedRevision !== props.center.current.value?.revision,
 )
@@ -321,7 +324,8 @@ function leave() {
           </div>
           <section class="provider-editor-section">
             <div class="provider-section-head"><h3>连接</h3>
-              <span v-if="saved?.hasApiKey && !provider.apiKey" class="key-status"><AppIcon name="i-check"/>已配置密钥</span>
+              <span v-if="needsKey(provider)" role="status">请重新输入密钥，使用真实模型时切回 Live</span>
+              <span v-else-if="saved?.hasApiKey && !provider.apiKey" class="key-status"><AppIcon name="i-check"/>已配置密钥</span>
             </div>
             <div class="provider-form-grid">
               <div class="fld"><span>API 格式</span>
@@ -337,7 +341,7 @@ function leave() {
               </label>
               <label class="fld full">API Key
                 <input v-model="provider.apiKey" type="password" autocomplete="new-password" spellcheck="false"
-                  :placeholder="saved?.hasApiKey ? '已设置 '+(saved.keySuffix ? '····'+saved.keySuffix : '')+' · 留空保留' : '输入密钥'"/>
+                  :placeholder="saved?.hasApiKey ? '已设置 '+(saved.keySuffix ? '····'+saved.keySuffix : '')+' · 同一地址和协议可留空' : '输入密钥'"/>
               </label>
             </div>
           </section>
@@ -384,7 +388,7 @@ function leave() {
             <article v-for="p in draft.providers" :key="p.id" class="conn-card">
               <button class="edit-connection" :aria-label="'编辑连接 '+p.name" @click="editProvider(p.id)">
                 <span class="connection-avatar initial">{{p.name.trim().slice(0,1).toUpperCase() || '…'}}</span>
-                <span class="conn-name"><b>{{p.name || '未命名连接'}}</b><small>{{connectionInfo(p)}}</small></span>
+                <span class="conn-name"><b>{{p.name || '未命名连接'}}</b><small>{{needsKey(p) ? '本机需重新输入 API Key' : connectionInfo(p)}}</small></span>
               </button>
               <button class="conn-models" :aria-label="'管理 '+p.name+' 的模型'" @click="editProvider(p.id,true)">
                 {{p.models.length}} 个模型<AppIcon name="i-chevron"/>

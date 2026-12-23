@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue'
 import { inspectorKey,identity } from '@koma/protocol'
 import StageInspector from './StageInspector.vue'
 import { surface,client,workKey } from './surface'
+import { setTabBrand } from './branding'
 const frame = ref<HTMLIFrameElement | null>(null),
   panel = ref<HTMLDialogElement | null>(null),
   ear = ref<HTMLButtonElement | null>(null)
@@ -46,6 +47,10 @@ async function leave(confirmed=false) {
   }
 }
 const { config, current, ready, error, records, start, stop, restore } = desk
+watchEffect(() => {
+  const value = config.value
+  if (value) setTabBrand({ appId: value.appId, title: value.vocabulary.title || value.appId })
+})
 const busy = computed(() =>
   [...records.value.values()].some((es) => {
     const last = es.at(-1)

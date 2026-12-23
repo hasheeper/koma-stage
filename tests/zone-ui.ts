@@ -1,3 +1,4 @@
+import { lutieVersion } from './lutie-version'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { resolve,join } from 'node:path'
@@ -8,7 +9,7 @@ import { adopted,initialDraft,windowNote,prefill } from './zone-fixture'
 const url='http://127.0.0.1:'+Number(process.env.STAGE_PREVIEW_PORT ?? 4337)
 const bootstrap=await (await fetch(url+'/api/bootstrap')).json()
 assert.deepEqual(bootstrap.modelLabels,['Mock GM','Mock Writer'])
-assert.equal(bootstrap.release,'0.5.0')
+assert.equal(bootstrap.release,lutieVersion)
 const out=resolve(process.env.STAGE_SHOTS_DIR ?? resolve(process.env.LUTIE_ROOT ?? '../project-lutie','docs/figures/koma-stage-v050'))
 await mkdir(out,{recursive:true})
 const browser=await chromium.launch({headless:!process.env.STAGE_HEADED,channel:process.env.STAGE_BROWSER_CHANNEL})

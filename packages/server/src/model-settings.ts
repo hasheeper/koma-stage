@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { generateText, APICallError, tool } from 'ai'
 import { z } from '@koma/protocol'
 import { credentialFor, modelFor, modelRunner, readBindings, reasoningOptions, type Binding } from './models'
+import { ModelKeys } from './model-keys'
 import { defaultGmWindow } from './gm-budget'
 import { sampleModels, type Samples } from './mock-models'
 import { runTextTools, TextToolError } from './text-tools'
@@ -36,7 +37,10 @@ const stored = z.strictObject({
   revision: z.int().nonnegative(),
   mode,
   // Files written before transport selection used the native tool loop.
-  providers: z.array(providerInput.extend({ toolTransport: toolTransport.default('native') })),
+  providers: z.array(providerInput.extend({
+    toolTransport: toolTransport.default('native'),
+    sealedApiKey: z.string().optional(),
+  })),
   slots,
   legacy: z
     .record(z.string(), tuning.extend({ providerId: z.string(), modelId: z.string() }))
@@ -81,6 +85,18 @@ function checkCapacity(value:z.infer<typeof capacity>) {
     throw new SettingsError('最大输出必须小于上下文窗口')
 }
 
+function sameEndpoint(a: Connection, b: Connection) {
+  return a.protocol === b.protocol && baseFor(a) === baseFor(b)
+}
+
+function needsBoundKey(s: Stored) {
+  const profiles = Object.entries(s.legacy ?? {}).filter(([role]) => role.startsWith('profile/'))
+  return s.providers.some(p => p.sealedApiKey !== undefined && (
+    Object.values(s.slots).some(slot => slot?.providerId === p.id) ||
+    profiles.some(([, slot]) => slot.providerId === p.id && p.models.includes(slot.modelId))
+  ))
+}
+
 function validate(s: Stored) {
   if (new Set(s.providers.map((p) => p.id)).size !== s.providers.length)
     throw new SettingsError('供应商 ID 重复')
@@ -104,6 +120,7 @@ function validate(s: Stored) {
   }
   if (s.mode === 'live') {
     if (!s.slots.gm || !s.slots.writer) throw new SettingsError('Live 需要分别绑定 GM 和 Writer')
+    if (needsBoundKey(s)) throw new SettingsError('请为所选供应商重新输入 API Key')
     for (const slot of Object.values(s.slots)) {
       const p = s.providers.find((p) => p.id === slot?.providerId)
       if (p && !p.apiKey && p.protocol !== 'openai-compatible')
@@ -151,17 +168,28 @@ export class ModelSettings {
   private file: string
   private mocks: ReturnType<typeof modelRunner>
   private access: ReturnType<typeof modelRunner>
-  constructor(dir: string, samples: Samples, importPath?: string) {
+  constructor(dir: string, samples: Samples, importPath?: string, private readonly keys = new ModelKeys()) {
     const folder = join(dir, 'settings')
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     this.file = join(folder, 'models.json')
-    this.state = existsSync(this.file)
-      ? stored.parse(JSON.parse(readFileSync(this.file, 'utf8')))
-      : importPath
-        ? migrate(importPath)
-        : empty()
+    const existing = existsSync(this.file)
+    try {
+      this.state = existing
+        ? stored.parse(JSON.parse(readFileSync(this.file, 'utf8')))
+        : importPath ? stored.parse(migrate(importPath)) : empty()
+    } catch {
+      throw new SettingsError('无法读取模型设置，请检查配置文件的路径和格式')
+    }
+    const rewrite = !existing || this.state.providers.some(p => p.apiKey !== undefined)
+    for (const p of this.state.providers) {
+      if (p.sealedApiKey === undefined) continue
+      p.apiKey = this.keys.open(p, p.sealedApiKey)
+      // Only inaccessible keys retain their sealed form in memory.
+      if (p.apiKey) delete p.sealedApiKey
+    }
+    if (needsBoundKey(this.state)) this.state.mode = 'mock'
     validate(this.state)
-    if (!existsSync(this.file)) this.persist(this.state)
+    if (rewrite) this.persist(this.state)
     this.mocks = sampleModels(samples)
     this.access = this.runner(this.state)
   }
@@ -169,9 +197,13 @@ export class ModelSettings {
     return s.mode === 'live' ? modelRunner(bindingsFor(s)) : this.mocks
   }
   private persist(s: Stored) {
+    const providers = s.providers.map(({ apiKey, ...p }) => ({
+      ...p,
+      sealedApiKey: apiKey ? this.keys.seal(p, apiKey) : p.sealedApiKey,
+    }))
     const tmp = this.file + '.' + randomUUID()
     try {
-      writeFileSync(tmp, JSON.stringify(s), { mode: 0o600, flag: 'wx', flush: true })
+      writeFileSync(tmp, JSON.stringify({ ...s, providers }), { mode: 0o600, flag: 'wx', flush: true })
       renameSync(tmp, this.file)
     } finally {
       rmSync(tmp, { force: true })
@@ -191,10 +223,11 @@ export class ModelSettings {
       revision: this.state.revision,
       mode: this.state.mode,
       slots: selected,
-      providers: this.state.providers.map(({ apiKey, ...p }) => ({
+      providers: this.state.providers.map(({ apiKey, sealedApiKey, ...p }) => ({
         ...p,
         models: [...p.models],
         hasApiKey: !!apiKey,
+        needsApiKey: sealedApiKey !== undefined,
         keySuffix: apiKey && apiKey.length > 4 ? apiKey.slice(-4) : '',
       })),
     })
@@ -208,12 +241,15 @@ export class ModelSettings {
       throw new SettingsError('设置已在其他窗口更新，请重新载入', 409)
     const providers = edit.providers.map((p) => {
       const old = this.state.providers.find((item) => item.id === p.id)
+      if (!p.apiKey && old && (old.apiKey || old.sealedApiKey !== undefined) && !sameEndpoint(old, p))
+        throw new SettingsError('更换协议或地址后请重新输入 API Key')
       return {
         ...p,
         capacities:(p.capacities ?? old?.capacities)?.filter(item=>p.models.includes(item.modelId)),
         toolTransport: p.toolTransport ?? old?.toolTransport ?? 'text_compat',
         models: [...new Set(p.models)],
         apiKey: p.apiKey || old?.apiKey || '',
+        sealedApiKey: p.apiKey ? undefined : old?.sealedApiKey,
       }
     })
     const s: Stored = {
@@ -241,9 +277,11 @@ export class ModelSettings {
   private credentials(c: Connection) {
     const baseURL = baseFor(c)
     const old = this.state.providers.find((p) => p.id === c.id)
-    const same = old && old.protocol === c.protocol && baseFor(old) === baseURL
+    const same = old && sameEndpoint(old, c)
+    if (!c.apiKey && old?.sealedApiKey !== undefined)
+      throw new SettingsError('请重新输入 API Key')
     if (!c.apiKey && old?.apiKey && !same)
-      throw new SettingsError('测试新地址请填写 Key，或先保存连接变更')
+      throw new SettingsError('测试新地址请重新输入 API Key')
     return {
       baseURL, apiKey: c.apiKey || (same ? old.apiKey : '') || '',
       transport: c.toolTransport ?? old?.toolTransport ?? 'text_compat',

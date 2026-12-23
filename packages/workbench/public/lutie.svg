@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="#10818c">
+  <title>Lutie · 光与水的孩子</title>
+  <style>@media (prefers-color-scheme: dark) { svg { fill: #81e0da } }</style>
+  <g transform="rotate(14 64 62)">
+    <path fill-rule="evenodd" d="M13 64C13 32 33 9 64 9C95 9 115 32 115 64Q115 68 111 66C83 52 45 52 17 66Q13 68 13 64Z
+      M75 17C73 29 70 32 59 34C70 36 73 39 75 51C77 39 80 36 91 34C80 32 77 29 75 17Z"/>
+    <path d="M47 65C48 81 21 85 24 103C7 87 35 79 30 70Z
+      M74 64C79 89 41 92 57 119C21 97 68 82 56 64Z
+      M99 70C102 86 81 90 88 106C66 93 92 79 83 65Z"/>
+  </g>
+</svg>

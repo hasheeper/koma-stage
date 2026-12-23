@@ -72,7 +72,7 @@ export type CallTuning = z.infer<typeof callTuning>
 export type SettingsInput = z.infer<typeof settingsInput>
 const publicProvider = providerInput
   .omit({ apiKey: true })
-  .extend({ hasApiKey: z.boolean(), keySuffix: z.string().max(4) })
+  .extend({ hasApiKey: z.boolean(), needsApiKey: z.boolean(), keySuffix: z.string().max(4) })
 export const publicSettings = z.strictObject({
   defaultGmWindow: z.int().positive(),
   revision: z.int().nonnegative(),

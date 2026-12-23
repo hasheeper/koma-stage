@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#535962">
+  <title>Koma Stage</title>
+  <style>@media (prefers-color-scheme: dark) { svg { fill: #e2e2e2 } }</style>
+  <rect x="1.5" y="3.5" width="3.5" height="10.5" rx="1.5" opacity=".65"/>
+  <rect x="6.6" y="3.5" width="10.8" height="10.5" rx="2.5" fill="#f5bd62"/>
+  <rect x="19" y="3.5" width="3.5" height="10.5" rx="1.5" opacity=".65"/>
+  <rect x="1.5" y="15.5" width="3.5" height="5" rx="1.4" opacity=".82"/>
+  <rect x="6.6" y="15.5" width="10.8" height="5" rx="1.5" opacity=".82"/>
+  <rect x="19" y="15.5" width="3.5" height="5" rx="1.4" opacity=".82"/>
+</svg>

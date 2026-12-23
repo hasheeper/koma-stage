@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -9,6 +10,7 @@ import { chromium } from 'playwright'
 import { loadApp } from '../packages/server/src/app-package'
 import { database } from '../packages/server/src/database'
 import { Ledger } from '../packages/server/src/ledger'
+import { ModelKeys } from '../packages/server/src/model-keys'
 import { ModelSettings } from '../packages/server/src/model-settings'
 import { serveStage } from '../packages/server/src/site'
 
@@ -70,7 +72,7 @@ const surfacePort = await freePort()
 const origin = 'http://127.0.0.1:' + port
 const { info, extension, inspector, samples } = await loadApp(root)
 const db = database(join(data, 'stage.sqlite'))
-const settings = new ModelSettings(data, samples)
+const settings = new ModelSettings(data, samples, undefined, new ModelKeys(() => randomBytes(32)))
 const ledger = new Ledger(db, extension, info.release, undefined, false, settings)
 const { hostServer, surfaceServer } = await serveStage(ledger, info, {
   root,

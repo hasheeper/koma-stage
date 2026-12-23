@@ -169,7 +169,8 @@ export function makeTurns(
       const draft=events.findLast(e=>e.seq>attempt && e.kind==='writer_response' && object(e.data).role==='writer')
       if (/^\s*(?:Error|HTTP)\s+429\b/i.test(str(object(draft?.data).returnedText))) kind='rate_limit'
     }
-    const failureLabel = terminal.code==='HEAD_STALE' ? '观测进度已经更新，请返回当前画面。'
+    const failureLabel = terminal.recoveryMismatch ? '旧版中断记录已失效，请从已保存的进度重新执行本轮。'
+      : terminal.code==='HEAD_STALE' ? '观测进度已经更新，请返回当前画面。'
       : providerStatus === 429 || /no_keys|rate.limit/i.test(message)
       ? `请求受限${typeof providerStatus==='number' ? ' ('+providerStatus+')' : ''}，请稍后重试`
       : /function tools with reasoning_effort are not supported/i.test(message)

@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest'
-import { statSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { generateText } from 'ai'
+import { ModelKeys } from './model-keys'
 import { ModelSettings } from './model-settings'
 import { api } from './http'
 import { loadApp } from './app-package'
@@ -11,15 +13,31 @@ import { database } from './database'
 import { cleanup, emptySamples, folder, endpoint, token, provider, select, edit } from './settings.test-support'
 import {buildHearing} from '../../../tests/hearing-fixture'
 
+const account = randomBytes(32)
+function settingsAt(dir: string, key = account, legacy?: string) {
+  return new ModelSettings(dir, emptySamples, legacy, new ModelKeys(() => key))
+}
+
 it('keeps keys write-only, persists atomically, rejects stale or dangling bindings and draft credential forwarding', () => {
   const dir = folder(),
-    s = new ModelSettings(dir, emptySamples)
+    s = settingsAt(dir)
   const e = edit(provider('a', 'http://127.0.0.1:1/v1'))
   s.save(e)
   const safe = s.read()
   expect(JSON.stringify(safe)).not.toContain(token)
   expect(safe.providers[0]).toMatchObject({ hasApiKey: true, keySuffix: '3456' })
-  expect(statSync(join(dir, 'settings/models.json')).mode & 0o777).toBe(0o600)
+  const file = join(dir, 'settings/models.json')
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  const stored = readFileSync(file, 'utf8')
+  expect(stored).not.toContain(token)
+  expect(JSON.parse(stored).providers[0]).not.toHaveProperty('apiKey')
+  expect(safe.providers[0]).not.toHaveProperty('sealedApiKey')
+  const original = JSON.parse(stored).providers[0].sealedApiKey
+  expect(original).toMatch(/^v1\./)
+  for (const change of [{ baseUrl: 'https://new.invalid' }, { protocol: 'openai' as const }]) {
+    const changed = { ...e.providers[0], ...change, apiKey: '' }
+    expect(() => s.save({ ...e, expectedRevision: 1, providers: [changed] })).toThrow('重新输入')
+  }
   expect(() => s.save(e)).toThrow('其他窗口')
   expect(() => s.save({ ...e, expectedRevision: 1, providers: [] })).toThrow('槽位')
   s.save({
@@ -27,7 +45,8 @@ it('keeps keys write-only, persists atomically, rejects stale or dangling bindin
     expectedRevision: 1,
     providers: [{ ...e.providers[0], apiKey: '', name: '重命名' }],
   })
-  expect(new ModelSettings(dir, emptySamples).read()).toEqual(s.read())
+  expect(JSON.parse(readFileSync(file, 'utf8')).providers[0].sealedApiKey).not.toBe(original)
+  expect(settingsAt(dir).read()).toEqual(s.read())
   expect(s.read().providers[0].keySuffix).toBe('3456')
   return expect(
     s.discover({ id: 'a', protocol: 'openai-compatible', baseUrl: 'http://127.0.0.1:2/v1' }),
@@ -36,22 +55,104 @@ it('keeps keys write-only, persists atomically, rejects stale or dangling bindin
 
 it('keeps existing connections native, defaults new ones to text and persists explicit switches', () => {
   const dir = folder()
-  new ModelSettings(dir, emptySamples)
+  settingsAt(dir)
   const old = provider('old', 'http://127.0.0.1:1/v1')
   const fresh = provider('new', 'http://127.0.0.1:2/v1')
   const { mode, slots } = edit(old)
   writeFileSync(join(dir, 'settings/models.json'), JSON.stringify({ revision: 1, mode, slots, providers: [old] }))
-  const settings = new ModelSettings(dir, emptySamples)
+  const settings = settingsAt(dir)
   expect(settings.read().providers[0].toolTransport).toBe('native')
+  expect(readFileSync(join(dir, 'settings/models.json'), 'utf8')).not.toContain(token)
+  expect(settingsAt(dir).read()).toEqual(settings.read())
   const pairs = { mode, slots, providers: [old, fresh] }
   const saved = settings.save({ ...pairs, expectedRevision: 1 })
   expect(saved.providers.map(p => p.toolTransport)).toEqual(['native', 'text_compat'])
   settings.save({ ...pairs, expectedRevision: 2, providers: [
     { ...old, toolTransport: 'text_compat' }, { ...fresh, toolTransport: 'native' },
   ] })
-  const reopened = new ModelSettings(dir, emptySamples)
+  const reopened = settingsAt(dir)
   const retained = reopened.save({ ...pairs, expectedRevision: 3 })
   expect(retained.providers.map(p => p.toolTransport)).toEqual(['text_compat', 'native'])
+})
+
+it('keeps bindings and sealed values on account change, then accepts a replacement key', async () => {
+  const dir = folder()
+  const next = randomBytes(32)
+  const e = edit(provider('a', 'https://example.invalid/v1'))
+  settingsAt(dir).save(e)
+  const file = join(dir, 'settings/models.json')
+  const before = readFileSync(file, 'utf8')
+  const moved = settingsAt(dir, next)
+  expect(moved.capture().mode).toBe('mock')
+  expect(moved.read()).toMatchObject({
+    slots: e.slots, providers: [{ hasApiKey: false, needsApiKey: true, keySuffix: '' }],
+  })
+  expect(readFileSync(file, 'utf8')).toBe(before)
+  const blank = { ...e.providers[0], apiKey: '', name: '重命名' }
+  await expect(moved.discover(blank)).rejects.toThrow('重新输入')
+  expect(() => moved.save({ ...edit(blank), expectedRevision: 1 })).toThrow('重新输入')
+  moved.save({ ...edit(blank), expectedRevision: 1, mode: 'mock' })
+  expect(settingsAt(dir).read().providers[0].hasApiKey).toBe(true)
+  expect(settingsAt(dir, next).read().providers[0].needsApiKey).toBe(true)
+  const replacement = randomBytes(16).toString('hex') + '7890'
+  const saved = moved.save({ ...edit({ ...blank, apiKey: replacement }), expectedRevision: 2 })
+  expect(saved.mode).toBe('live')
+  expect(saved.providers[0]).toMatchObject({ needsApiKey: false, keySuffix: '7890' })
+  expect(settingsAt(dir, next).read()).toEqual(saved)
+  expect(settingsAt(dir).capture().mode).toBe('mock')
+})
+
+it('allows Live after replacing the bound key while an unused connection is still locked', () => {
+  const dir = folder()
+  const next = randomBytes(32)
+  const e = edit(provider('a', 'https://example.invalid/v1'))
+  const other = provider('b', 'https://other.invalid')
+  settingsAt(dir).save({ ...e, providers: [...e.providers, other] })
+  const moved = settingsAt(dir, next)
+  moved.save({ ...e, expectedRevision: 1, providers: [...e.providers, { ...other, apiKey: '' }] })
+  const reopened = settingsAt(dir, next).read()
+  expect(reopened.mode).toBe('live')
+  expect(reopened.providers.map(p => p.needsApiKey)).toEqual([false, true])
+})
+
+it('binds encrypted keys to the endpoint and handles unreadable ciphertext as a missing key', () => {
+  const dir = folder()
+  const e = edit(provider('a', 'https://example.invalid/v1'))
+  settingsAt(dir).save(e)
+  const file = join(dir, 'settings/models.json')
+  const disk = JSON.parse(readFileSync(file, 'utf8'))
+  for (const change of [{ baseUrl: 'https://other.invalid' }, { protocol: 'openai' }, { sealedApiKey: 'v1.invalid' }]) {
+    const providers = [{ ...disk.providers[0], ...change }]
+    writeFileSync(file, JSON.stringify({ ...disk, providers }))
+    const reopened = settingsAt(dir)
+    expect(reopened.read().providers[0].needsApiKey).toBe(true)
+    expect(reopened.capture().mode).toBe('mock')
+  }
+})
+
+it('imports legacy bindings once and never persists their plaintext key', () => {
+  const dir = folder()
+  const config = join(dir, 'legacy.json')
+  const binding = { provider: 'openai', model: 'test', apiKey: token }
+  writeFileSync(config, JSON.stringify({ gm: binding, writer: binding }))
+  const imported = settingsAt(dir, account, config)
+  expect(readFileSync(join(dir, 'settings/models.json'), 'utf8')).not.toContain(token)
+  expect(imported.read().providers[0].keySuffix).toBe('3456')
+  expect(settingsAt(dir).read()).toEqual(imported.read())
+})
+
+it('keeps Mock keyless and refuses to persist a secret if account storage is unavailable', () => {
+  const dir = folder()
+  const keys = new ModelKeys(() => { throw Error('storage unavailable') })
+  const settings = new ModelSettings(dir, emptySamples, undefined, keys)
+  const file = join(dir, 'settings/models.json')
+  const before = readFileSync(file, 'utf8')
+  expect(() => settings.save(edit(provider('a', 'https://example.invalid')))).toThrow('加密')
+  expect(settings.read().revision).toBe(0)
+  expect(readFileSync(file, 'utf8')).toBe(before)
+  expect(readdirSync(join(dir, 'settings'))).toEqual(['models.json'])
+  settingsAt(dir).save(edit(provider('a', 'https://example.invalid')))
+  expect(new ModelSettings(dir, emptySamples, undefined, keys).capture().mode).toBe('mock')
 })
 
 it('uses only declared limits on the wire and reports truncated generations and probes', async () => {
@@ -63,7 +164,7 @@ it('uses only declared limits on the wire and reports truncated generations and 
       {index:0,message:{role:'assistant',content:'OK'},finish_reason:finish},
     ]}))
   })
-  const settings = new ModelSettings(folder(), emptySamples)
+  const settings = settingsAt(folder())
   const p = provider('test', base)
   const draft = edit(p)
   draft.slots.fast = select(p.id,'fast')
@@ -99,7 +200,7 @@ it('probes text GM without native tools, rejects a plain OK and accepts a stop-s
       { index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' },
     ] }))
   })
-  const settings = new ModelSettings(folder(), emptySamples)
+  const settings = settingsAt(folder())
   const p = provider('x', base)
   settings.save(edit(p))
   const saved = settings.source({ providerId: p.id })
@@ -131,7 +232,7 @@ it('probes GM with a real tool call and sends the chosen Responses endpoint and 
       res.end(JSON.stringify({id:'probe',model:'gpt-6.1-terra',choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}]}))
     }
   })
-  const settings=new ModelSettings(folder(),emptySamples)
+  const settings=settingsAt(folder())
   const connection={id:'x',protocol:'openai-compatible' as const,toolTransport:'native' as const,baseUrl:base,apiKey:token}
   await expect(settings.test(connection,'gpt-6.1-terra',{role:'gm'})).rejects.toThrow('未完成 GM 工具调用')
   await expect(settings.test(connection,'gpt-6.1-terra',{role:'gm',endpoint:'responses',reasoningEffort:'none'})).resolves.toMatchObject({ok:true})
@@ -194,7 +295,7 @@ it('serves redacted settings, discovers four protocol catalogs, probes once and 
       )
     }
   })
-  const s = new ModelSettings(folder(), emptySamples)
+  const s = settingsAt(folder())
   const { info, extension } = await loadApp(await buildHearing(folder()))
   const db = database(':memory:')
   cleanup.push(() => db.close())
@@ -238,7 +339,7 @@ it('serves redacted settings, discovers four protocol catalogs, probes once and 
 })
 
 it('freezes explicit Fast and ordinary whisper bindings at acceptance',()=>{
-  const settings=new ModelSettings(folder(),emptySamples)
+  const settings=settingsAt(folder())
   const draft=edit(provider('court','http://127.0.0.1:1/v1'))
   settings.save({...draft,slots:{...draft.slots,fast:select('court','fast')}})
   const accepted=settings.capture()

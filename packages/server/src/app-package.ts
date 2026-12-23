@@ -1,3 +1,4 @@
+import {packageSaveLines, supportsHost} from './versions'
 import {validatePolicies} from './scene-facts'
 import {readLoreBooks} from '@koma/protocol/lore-files'
 import { sampleOutputs } from './mock-models'
@@ -5,7 +6,7 @@ import { inspectorConfig, inspectorStyle } from './inspector'
 import { readFile, realpath } from 'node:fs/promises'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { manifest, type KomaApp } from '@koma/protocol'
+import { manifest, type KomaApp, type Manifest } from '@koma/protocol'
 import { hash } from './database'
 import {packageRevisions} from './recovery'
 export async function inside(root: string, path: string) {
@@ -15,16 +16,20 @@ export async function inside(root: string, path: string) {
     throw new Error('Path outside package')
   return actual
 }
-export async function verifyApp(root:string) {
-  const info = manifest.parse(JSON.parse(await readFile(await inside(root, 'manifest.json'), 'utf8')))
-  const entry = await inside(root, info.entries.server.path)
-  if (hash(await readFile(entry)) !== info.entries.server.sha256)
+export async function verifyCode(info:Manifest, read:(name:string)=>Promise<Buffer>) {
+  const problem = supportsHost(info)
+  if (problem) throw Error('作品' + problem)
+  if (hash(await read(info.entries.server.path)) !== info.entries.server.sha256)
     throw new Error('作品入口完整性校验失败')
   for (const [path, digest] of Object.entries(info.entries.shared ?? {})) {
-    if (hash(await readFile(await inside(root, path))) !== digest)
-      throw new Error('共享模块完整性校验失败 · ' + path)
+    if (hash(await read(path)) !== digest) throw new Error('共享模块完整性校验失败 · ' + path)
   }
-  return {entry,info}
+}
+export async function verifyApp(root:string) {
+  const read = async (path:string) => readFile(await inside(root,path))
+  const info = manifest.parse(JSON.parse((await read('manifest.json')).toString('utf8')))
+  await verifyCode(info,read)
+  return {entry:await inside(root,info.entries.server.path),info}
 }
 export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:string}={}) {
   const {entry,info}=await verifyApp(root)
@@ -48,6 +53,7 @@ export async function loadApp(root: string, options:{loreRoot?:string;dataDir?:s
     ...extension,
     readLoreCatalog:()=>readLoreBooks(loreRoot,auxiliaryRoot),
   }
+  if (info.saveLine) packageSaveLines.set(loaded, info.saveLine)
   packageRevisions.set(loaded,hash(JSON.stringify([info.entries.server,info.entries.shared])))
   // Pre-0.5.15 packages explicitly reserved this internal mutation.
   if (loaded.agent?.sceneLens && !loaded.agent.prepareLens && loaded.internalActions?.includes('curateSceneContext'))

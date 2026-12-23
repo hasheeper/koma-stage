@@ -263,6 +263,8 @@ export function inspectorKey(e: KeyboardEvent, mac: boolean) {
 export const manifest = z.object({
   appId: id,
   release: id,
+  saveLine: id.optional(),
+  minStageVersion: z.string().min(1).optional(),
   catalog:z.object({title:id,cover:id.optional()}).optional(),
   protocolVersion: z.literal(1),
   viewSchemaVersion: z.literal(1),

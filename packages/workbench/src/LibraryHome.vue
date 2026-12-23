@@ -1,15 +1,15 @@
 <script lang="ts">
 export type Recent={id:string;name:string;lastPlayed:number;branch:string;branchId:string;head:string}
 export type Work={
-  key:string;appId:string;release:string;title:string;cover?:string;problem?:string;count:number;recent:Recent[]
+  key:string;appId:string;release:string;saveLine?:string;title:string;cover?:string;problem?:string;count:number;recent:Recent[]
 }
 </script>
 <script setup lang="ts">
 import {computed,ref} from 'vue'
 import AppIcon from './AppIcon.vue'
 import StageBrand from './StageBrand.vue'
-const props=defineProps<{works:Work[];pending:boolean}>()
-const emit=defineEmits<{select:[item:Work];create:[item:Work];resume:[item:Work,record:Recent]}>()
+const props=defineProps<{works:Work[];pending:boolean;target?:string;updateKey?:string}>()
+const emit=defineEmits<{update:[];select:[item:Work];create:[item:Work];resume:[item:Work,record:Recent]}>()
 const search=ref('')
 const visible=computed(()=>props.works.filter(w=>(w.title+' '+w.appId).toLowerCase().includes(search.value.trim().toLowerCase())))
 const recent=computed(()=>visible.value.flatMap(item=>item.recent.map(record=>({item,record})))
@@ -63,7 +63,12 @@ const date=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'
                   <AppIcon v-else name="i-book-open"/><span class="home-application-name">{{item.title}}</span>
                 </button>
                 <span class="home-table-cell status"><AppIcon :name="item.problem ? 'i-alert' : 'i-check'"/>{{item.problem || '校验通过'}}</span>
-                <span class="home-table-cell version">{{item.release}}</span>
+                <button v-if="item.key===updateKey" class="home-table-cell version" :class="{available:target || item.problem}"
+                  :title="item.title+' · 版本与更新'" @click="emit('update')">
+                  <span>{{item.release || '修复作品'}}<template v-if="target && item.release"> → {{target}}</template></span>
+                  <AppIcon v-if="!target" name="i-chevron"/>
+                </button>
+                <span v-else class="home-table-cell version">{{item.release}}</span>
                 <button class="home-table-cell count" :disabled="!!item.problem" :aria-label="'查看 '+item.title+' 的会话'" @click="emit('select',item)">
                   {{item.count}}<AppIcon name="i-chevron"/>
                 </button>
@@ -85,7 +90,11 @@ const date=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'
   </section>
 </template>
 <style scoped>
-.home-workspace-view {--home-table-cols:minmax(180px,1.6fr) minmax(118px,1fr) 90px 80px 240px}
+.home-workspace-view {--home-table-cols:minmax(180px,1.6fr) minmax(118px,1fr) 122px 80px 240px}
+.home-table-cell.version.available {color:#87d8cd}
+button.version {gap:4px}
+button.version .ico {--ico:12px}
+button.version:is(:hover,:focus-visible) {color:var(--fg)}
 .home-command-bar {justify-content:space-between;gap:24px}
 h2 {font-size:14px;font-weight:550;color:var(--rp-text-title)}
 small,.status,.version,.count {font-size:12px;color:var(--rp-text-sub)}
@@ -114,8 +123,8 @@ small,.status,.version,.count {font-size:12px;color:var(--rp-text-sub)}
   .problem {display:block;align-self:center;color:var(--err)}
 }
 @media(max-width:590px) {
-  .home-workspace-view {--home-table-cols:minmax(100px,1fr) 50px 80px}
-  .version {display:none}
+  .home-workspace-view {--home-table-cols:minmax(0,1fr) 68px 38px 72px}
+  .version span {white-space:normal;line-height:1.4;text-align:left}
   .home-command-bar {gap:12px}
   .home-table-cell,.home-table-cell:first-child,.home-table-cell.is-right {padding:0 6px}
   .home-cell-name {gap:6px}

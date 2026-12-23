@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {expect,it,vi} from 'vitest'
 import type {ExecutionEvent} from '../packages/protocol/src/index'
 import {api} from '../packages/server/src/http'
+import {packageRevisions} from '../packages/server/src/recovery'
 import {Ledger} from '../packages/server/src/ledger'
 import {mockModels,response} from '../packages/server/src/model-fixture.test-support'
 import {hearingFixture} from './hearing-fixture'
@@ -40,7 +41,7 @@ it('resumes a stopped native group without calling an earlier tool or the GM aga
   } finally {await dispose()}
 })
 
-it('retains the accepted inspection when a pending settlement follows the player confirmation',async()=>{
+it.each([false,true])('recovers pending settlement after confirmation, package changed: %s',async changed=>{
   let calls=0
   let started!:()=>void,fail!:()=>void
   const ready=new Promise<void>(resolve=>{started=resolve})
@@ -69,8 +70,17 @@ it('retains the accepted inspection when a pending settlement follows the player
     fail()
     await expect.poll(()=>ledger.pendingError('local')).toBe(close.receipt.facts!.closes)
     const failed=ledger.pendingFailure(view())!.executionId!
+    if (changed) {
+      packageRevisions.set(ledger.extension,'next-build')
+      ledger.mount('local','updated')
+      await expect.poll(()=>ledger.pendingError('local')).toBe(close.receipt.facts!.closes)
+      expect(ledger.journal.events(failed).at(-1)?.data).toMatchObject({recoveryMismatch:true})
+      ledger.mount('local','remounted')
+      expect(ledger.pendingError('local')).toBe(close.receipt.facts!.closes)
+      expect(calls).toBe(3)
+    }
     const scope={...view(),expectedCheckpointId:view().checkpointId,clientRequestId:randomUUID()}
-    await ledger.replayExecution(scope,failed,'resume')
+    await ledger.replayExecution(scope,failed,changed?'retry':'resume')
     await expect.poll(()=>view().view).toMatchObject({admitted:true})
     expect(calls).toBe(4)
     expect(ledger.history('local').filter(row=>row.action==='file')).toHaveLength(1)

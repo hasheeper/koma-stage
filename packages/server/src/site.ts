@@ -1,3 +1,5 @@
+import {compatible, saveLineFor} from './versions'
+import type { Updates } from './updates'
 import type {InspectorStyle} from './inspector'
 import { resolve, relative, extname, basename, posix, sep } from 'node:path'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -24,7 +26,7 @@ export async function serveStage<S>(ledger:Ledger<S>,info:Manifest,options:Optio
 }
 type Registration<S>=Options & {info?:Manifest;load:()=>Promise<{ledger:Ledger<S>;vocabulary?:InspectorStyle}>}
 
-export async function serveLibrary<S>(works:Registration<S>[],port:number,inspector:boolean,db:DatabaseSync,settings?:ModelSettings) {
+export async function serveLibrary<S>(works:Registration<S>[],port:number,inspector:boolean,db:DatabaseSync,settings?:ModelSettings,updates?:Updates,stop?:()=>void) {
   const workbench = resolve(import.meta.dirname, '../../workbench/dist')
   const hostname = '127.0.0.1'
   const origin = 'http://'+hostname+':'+port
@@ -55,22 +57,24 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       if (!meta.isFile()) return c.notFound()
       const type = extname(file)==='.mjs' ? 'text/javascript' : getMimeType(extname(file)) ?? 'application/octet-stream'
       return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, {
-        headers: { 'Content-Type': type, 'Content-Length': String(meta.size) },
+        headers: { 'Cache-Control':'no-cache', 'Content-Type': type, 'Content-Length': String(meta.size) },
       })
     } catch {
       return c.notFound()
     }
   }
   const host=localSite(origin)
+  if (updates && stop) await updates.register(host,stop)
   if (!inspector) host.get('/',c=>c.req.query('view') ? asset(c,workbench) : c.redirect('/?view=play'))
   const surfaceServers:ReturnType<typeof serve>[]=[]
-  const apps:{key:string;appId:string;release:string;title:string;cover?:string;problem?:string}[]=[]
+  const apps:{key:string;appId:string;release:string;saveLine?:string;title:string;cover?:string;problem?:string}[]=[]
   if (inspector && settings) host.route('/',settingsApi(settings))
-  const recent=db.prepare(`SELECT s.id,s.name,s.lastPlayed,b.name AS branch,b.id AS branchId,b.head
-    FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.app=? AND s.release=?
+  const recent=db.prepare(`SELECT s.id,s.name,s.release,s.saveLine,s.lastPlayed,b.name AS branch,b.id AS branchId,b.head
+    FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.app=?
     AND s.archivedAt IS NULL AND b.archivedAt IS NULL ORDER BY s.lastPlayed DESC,s.rowid DESC`)
-  host.get('/api/apps',c=>c.json({modelsEnabled:inspector && !!settings,apps:apps.map(item=>{
-    const sessions=item.problem ? [] : recent.all(item.appId,item.release)
+  host.get('/api/apps',c=>c.json({modelsEnabled:inspector && !!settings,updatesEnabled:!!updates,apps:apps.map(item=>{
+    const sessions=item.problem ? [] : recent.all(item.appId)
+      .filter(row=>compatible(item.appId,item,{release:String(row.release),saveLine:row.saveLine as string|null}))
     return {...item,count:sessions.length,recent:sessions.slice(0,10).map(s=>({...s,name:s.name || '本地观测'}))}
   })}))
   for (const [index,options] of works.entries()) {
@@ -78,7 +82,7 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
     const key=String(index)
     try {
       const info=options.info ?? (await verifyApp(root)).info
-      if (apps.some(app=>app.appId===info.appId && app.release===info.release))
+      if (apps.some(app=>app.appId===info.appId && (app.release===info.release || compatible(info.appId,app,info))))
         throw Error('该版本已注册')
       const publicRoot=await realpath(surfaceRoot)
       const packageRoot=await realpath(root)
@@ -96,6 +100,7 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       if (surfaceURL.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(surfaceURL.hostname) ||
         surfaceURL.username || surfaceURL.password) throw Error('开发入口须使用本机 HTTP 服务')
       surfaceURL.searchParams.set('hosted','1')
+      surfaceURL.searchParams.set('release',info.release)
       surfaceURL.searchParams.set('hostOrigin',origin)
       if(options.resumeSurface) surfaceURL.searchParams.set('entry','resume')
       let cover:string|undefined
@@ -103,9 +108,9 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       if (file && /\.(webp|png|jpe?g|avif)$/i.test(file)) {
         const picture=await inside(root,file)
         cover='/api/covers/'+key
-        host.get(cover,async()=>new Response(await readFile(picture),{headers:{'Content-Type':getMimeType(extname(file))!}}))
+        host.get(cover,async()=>new Response(await readFile(picture),{headers:{'Cache-Control':'no-cache','Content-Type':getMimeType(extname(file))!}}))
       }
-      apps.push({key,appId:info.appId,release:info.release,title:info.catalog?.title ?? info.appId,cover})
+      apps.push({key,appId:info.appId,release:info.release,saveLine:saveLineFor(info.appId,info) ?? undefined,title:info.catalog?.title ?? info.appId,cover})
       if (!devUrl) {
         const site=localSite(surfaceOrigin)
         site.use('*',async(c,next)=>{
@@ -117,6 +122,7 @@ export async function serveLibrary<S>(works:Registration<S>[],port:number,inspec
       }
       async function runtime() {
         const {ledger,vocabulary}=await options.load()
+        updates?.track(ledger)
         const rules=vocabulary?.stream?.recapRulesFile
         return api(ledger,info,surfaceURL.href,index===0 ? 'local' : 'local-'+info.appId+'-'+info.release,
           inspector,vocabulary,options.modelLabels,rules ?

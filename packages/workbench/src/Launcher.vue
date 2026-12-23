@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,ref,shallowRef} from 'vue'
+import {computed,nextTick,onMounted,ref,shallowRef,watchEffect} from 'vue'
 import type {Folio} from '@koma/protocol'
 import {apiClient,client,workKey} from './surface'
 import {hostModels} from './host-models'
+import StageUpdates from './StageUpdates.vue'
+import {setTabBrand} from './branding'
+import type {UpdateStatus} from '@koma/server/updates'
 import StageModelSettings from './StageModelSettings.vue'
 import './launcher-rp.css'
 import LibraryHome,{type Work,type Recent} from './LibraryHome.vue'
@@ -39,6 +42,23 @@ const settings=ref(false)
 const sidebar=ref(true)
 const timeline=ref(true)
 const modelsEnabled=ref(false)
+const updatesEnabled=ref(false)
+const updatePanel=ref<InstanceType<typeof StageUpdates>>()
+const updates=shallowRef<UpdateStatus>()
+watchEffect(()=>setTabBrand(settings.value ? undefined : work.value))
+const updateWork=computed(()=>{
+  if (!updatesEnabled.value) return
+  // A damaged single-work install can still be repaired using its installation record.
+  if (works.value.length===1) return works.value[0]
+  return works.value.find(item=>item.appId===updates.value?.appId)
+})
+const reopened=new URLSearchParams(location.search).has('updates')
+const nextVersion=computed(()=>{
+  const status=updates.value
+  if (status?.pending) return status.pending
+  if (status?.plan?.kind==='app_patch' || status?.plan?.kind==='full_required') return status.target?.release
+})
+const updateLabel=computed(()=>nextVersion.value ? '更新至 v'+nextVersion.value : '检查更新')
 const dialog=ref<HTMLDialogElement>()
 const form=shallowRef<Dialog>()
 const draft=ref('')
@@ -179,6 +199,10 @@ function changeSlot(s:Session,slot:string,operation:'save'|'note'|'delete') {
       slots.value=(await result.json()).slots
     }})
 }
+async function openModels() {
+  await center.refresh()
+  settings.value=true
+}
 async function home() {
   settings.value=false
   work.value=undefined
@@ -190,6 +214,8 @@ async function home() {
   const catalog=await result.json()
   works.value=catalog.apps
   modelsEnabled.value=catalog.modelsEnabled
+  updatesEnabled.value=catalog.updatesEnabled
+  if (modelsEnabled.value) await center.refresh()
 }
 onMounted(()=>run(async()=>{
   const openWork=new URLSearchParams(location.search).has('work')
@@ -212,20 +238,28 @@ onMounted(()=>run(async()=>{
             :aria-label="item.title+' 会话'" :disabled="pending || !!item.problem" @click="run(()=>choose(item))">
             <span class="act-pill"/><span class="act-box"><img v-if="item.cover" :src="item.cover" alt=""/>
               <AppIcon v-else :name="item.problem ? 'i-alert' : 'i-book-open'"/></span>
+            <span v-if="item.key===updateWork?.key && (nextVersion || updates?.broken)" class="update-dot"/>
           </button>
         </div>
       </div>
-      <div class="tool-group" v-if="modelsEnabled">
-        <button class="tool-btn" :class="{'is-active':settings}" aria-label="模型与供应商" :disabled="pending"
-          @click="run(async()=>{await center.refresh();settings=true})"><AppIcon name="i-model"/></button>
+      <div class="tool-group" v-if="modelsEnabled || updatesEnabled">
+        <button v-if="updatesEnabled" class="tool-btn update-tool" aria-label="Koma Stage 更新" @click="updatePanel?.show('stage')">
+          <AppIcon name="i-refresh"/>
+          <span v-if="updates?.host" class="update-dot"/>
+        </button>
+        <button v-if="modelsEnabled" class="tool-btn model-tool" :class="{'is-active':settings}" aria-label="模型与供应商" :disabled="pending"
+          @click="run(openModels)"><AppIcon name="i-model"/></button>
       </div>
     </nav>
     <div class="workspace">
       <p v-if="error && !form" role="alert">{{error}} <button @click="run(work ? refresh : home)">重新加载</button></p>
+      <p v-if="!settings && center.current.value?.providers.some(p=>p.needsApiKey)" role="status" class="key-notice">
+        本机账户无法读取已保存的 API Key。<button class="ui-button" :disabled="pending" @click="run(openModels)">重新输入密钥</button>
+      </p>
       <section v-if="settings && center.current.value" class="settings">
         <StageModelSettings wide :center="center" @back="settings=false"/>
       </section>
-      <LibraryHome v-else-if="!work" :works="works" :pending="pending" @select="item=>run(()=>choose(item))"
+      <LibraryHome v-else-if="!work" :works="works" :target="nextVersion" :update-key="updateWork?.key" @update="updatePanel?.show('app')" :pending="pending" @select="item=>run(()=>choose(item))"
         @create="item=>run(async()=>{await choose(item);create()})" @resume="resume"/>
       <main v-else-if="directory && !session" class="work-intro">
         <div class="page">
@@ -234,15 +268,29 @@ onMounted(()=>run(async()=>{
             <img v-if="work.cover" :src="work.cover" alt=""/>
             <div class="hero-content">
               <h1>{{work.title}}</h1>
-              <p>v{{work.release}}<AppIcon name="i-check"/>校验通过</p>
+              <div class="hero-version">
+                v{{work.release}}
+                <span class="icon-action" role="img" tabindex="0" aria-label="校验通过" data-tip="校验通过">
+                  <AppIcon name="i-verified"/>
+                </span>
+                <button v-if="work.key===updateWork?.key" class="icon-action hero-update"
+                  :aria-label="updateLabel" :data-tip="updateLabel" @click="updatePanel?.show('app')">
+                  <AppIcon :name="nextVersion ? 'i-down' : 'i-refresh'"/>
+                  <span v-if="nextVersion">v{{nextVersion}}</span>
+                </button>
+              </div>
               <div class="actions">
-                <button v-if="directory.sessions.length" class="btn stage-primary" @click="play(directory.sessions[0].id,active(directory.sessions[0]))">
+                <button v-if="directory.sessions.length" class="btn stage-primary" :disabled="active(directory.sessions[0]).unavailable" @click="play(directory.sessions[0].id,active(directory.sessions[0]))">
                   <AppIcon name="i-play"/>继续最近观测
                 </button>
                 <button class="btn" :class="{'stage-primary':!directory.sessions.length}" @click="create"><AppIcon name="i-plus"/>新建观测会话</button>
               </div>
             </div>
           </section>
+          <div v-for="(item,index) in directory.otherVersions" :key="index" class="row">
+            <span>{{item.name}} · 请使用 v{{item.release}} 打开此存档</span>
+            <button v-if="work.key===updateWork?.key" class="btn" @click="updatePanel?.show('app')">版本与更新</button>
+          </div>
           <h2>观测会话 <small>{{directory.sessions.length}}</small></h2>
           <article v-for="s in directory.sessions" :key="s.id" class="row">
             <button class="summary records-hub-row" :aria-label="'查看 '+s.name+' 的谱系'" @click="openRecord(s.id)">
@@ -252,7 +300,7 @@ onMounted(()=>run(async()=>{
             <time>{{when(s.lastPlayed)}}</time>
             <button class="icon-action" aria-label="重命名会话" data-tip="重命名" @click="edit(s)"><AppIcon name="i-annotate"/></button>
             <button class="icon-action" aria-label="删除会话" data-tip="删除" @click="edit(s,undefined,true)"><AppIcon name="i-trash"/></button>
-            <button class="btn" @click="play(s.id,active(s))"><AppIcon name="i-play"/>继续</button>
+            <button class="btn" :disabled="active(s).unavailable" @click="play(s.id,active(s))"><AppIcon name="i-play"/>继续</button>
           </article>
           <p v-if="!directory.sessions.length" class="empty">新建会话后，可在这里查看分支和手动快照。</p>
         </div>
@@ -262,6 +310,10 @@ onMounted(()=>run(async()=>{
           <button class="icon-action" aria-label="切换会话侧栏" @click="sidebar=!sidebar"><AppIcon name="i-layers"/></button>
           <button @click="run(home)">作品库</button><AppIcon name="i-chevron"/>
           <button @click="sessionId=''">{{work.title}}</button><AppIcon name="i-chevron"/><span>{{session.name}}</span>
+          <button v-if="work.key===updateWork?.key" class="work-version" :class="{available:nextVersion}"
+            aria-label="版本与更新" :title="work.title+' · 版本与更新'" @click="updatePanel?.show('app')">
+            v{{work.release}}<AppIcon :name="nextVersion ? 'i-down' : 'i-chevron'"/>
+          </button>
           <button class="icon-action" aria-label="切换时间线" @click="timeline=!timeline"><AppIcon name="i-history"/></button>
         </div>
         <div class="workspace-body">
@@ -301,7 +353,7 @@ onMounted(()=>run(async()=>{
                   </div>
                   <button class="icon-action" aria-label="重命名分支" data-tip="重命名" @click="edit(session,branch)"><AppIcon name="i-annotate"/></button>
                   <button class="icon-action" aria-label="隐藏分支" data-tip="隐藏分支" :disabled="session.branches.length===1" @click="edit(session,branch,true)"><AppIcon name="i-eye-off"/></button>
-                  <button class="ui-button stage-continue" @click="play(session.id,branch)"><AppIcon name="i-play"/>继续分支</button>
+                  <button class="ui-button stage-continue" :disabled="branch.unavailable" @click="play(session.id,branch)"><AppIcon name="i-play"/>继续分支</button>
                 </div>
                 <div class="slot-body">
                   <header class="slot-toolbar">
@@ -357,6 +409,8 @@ onMounted(()=>run(async()=>{
         </div>
       </template>
     </div>
+    <StageUpdates v-if="updatesEnabled" ref="updatePanel" :work="updateWork"
+      :reopened="reopened" @status="updates=$event"/>
     <dialog ref="dialog" class="stage-prompt" :aria-label="form?.title" @close="form=undefined;error=''">
       <form v-if="form" @submit.prevent="run(submit)">
         <h3>{{form.title}}</h3><p v-if="form.description">{{form.description}}</p>
@@ -372,6 +426,11 @@ onMounted(()=>run(async()=>{
 </template>
 <style>
 .rp-root {display:flex;height:100dvh;background:var(--rp-bg-main)}
+.update-tool {position:relative}
+.activity-rail .update-tool svg {width:17px;height:17px;stroke-width:1.6}
+.activity-rail .model-tool svg {width:22px;height:22px}
+.update-dot {position:absolute;right:4px;top:4px;width:8px;height:8px;background:#87d8cd;border-radius:50%;box-shadow:0 0 0 2px var(--canvas)}
+.update-tool .update-dot {background:var(--stage-amber)}
 .rp-root .application-shortcut-group {display:flex;flex-direction:column;align-items:center;gap:6px}
 .rp-root .rail-application-stack {overflow-y:auto;scrollbar-width:none}
 .rp-root .act-box img,.identity img {object-position:79% center;object-fit:cover}
@@ -390,12 +449,17 @@ onMounted(()=>run(async()=>{
 .rp-root .ui-button .ico {width:14px;height:14px}
 .rp-root .workspace,.rp-root .settings {display:flex;flex-direction:column;min-height:0;min-width:0;flex:1}
 .rp-root .settings {width:100%}
+.rp-root .key-notice {display:flex;align-items:center;gap:8px;margin:12px 20px;color:var(--stage-amber);font-size:13px}
 .rp-root .topbar,.rp-root .workspace-body,.rp-root .identity,.rp-root .side-heading,.rp-root .track-name {display:flex}
 .rp-root .topbar {gap:10px;font-size:12px;color:var(--rp-text-sub)}
 .rp-root .topbar>.ico {width:12px;height:12px;color:#777}
 .rp-root .topbar span,.rp-root .topbar button {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rp-root .topbar span {color:var(--rp-text-title)}
 .rp-root .topbar .icon-action:last-child {margin-left:auto;margin-right:-6px}
+.rp-root .topbar .work-version {display:flex;align-items:center;gap:4px;margin-left:auto;flex:none;font-size:12px}
+.rp-root .topbar .work-version .ico {--ico:12px}
+.rp-root .topbar .work-version.available {color:#87d8cd}
+.rp-root .topbar .work-version + .icon-action {margin-left:0}
 .rp-root .workspace-body {min-height:0;flex:1}
 .rp-root aside {overflow:auto;flex:none;padding:0 10px;scrollbar-width:thin}
 .rp-root .sidebar-primary {width:var(--session-width,220px);max-width:34vw;background:var(--rp-bg-sidebar)}
@@ -475,7 +539,7 @@ onMounted(()=>run(async()=>{
 <style scoped>
 .work-intro {flex:1;min-height:0;overflow:auto;background:var(--rp-bg-main)}
 .work-intro .page {max-width:1100px;margin:auto;padding:0 28px 50px}
-.crumb,.btn,.hero p,.actions {display:flex;align-items:center}
+.crumb,.btn,.hero-version,.actions {display:flex;align-items:center}
 .crumb {gap:10px;height:70px;color:var(--fg-3);white-space:nowrap}
 .crumb span {overflow:hidden;text-overflow:ellipsis;color:#ddd}
 .crumb .ico {width:12px;color:#666}
@@ -485,9 +549,11 @@ onMounted(()=>run(async()=>{
 .hero img {object-fit:cover;object-position:70% 25%}
 .hero::after {content:"";background:linear-gradient(90deg,#181818f7 0%,#181818b8 30%,transparent 74%)}
 .hero-content {padding:clamp(24px,3vw,46px)}
-.hero h1 {margin:0;color:var(--fg);font-weight:600;letter-spacing:.03em;font-size:clamp(24px,2.55vw,36px)}
-.hero p {color:var(--fg-2);gap:5px;margin:4px 0 32px;font-size:12px}
-.hero p .ico {margin-left:9px;width:14px}
+.hero h1 {margin:0;color:var(--fg);font-weight:600;letter-spacing:.03em;font-size:clamp(24px,2.55vw,36px);line-height:1.3}
+.hero-version {margin:5px 0 14px;color:var(--fg-2);font-size:12px;line-height:1.5}
+.hero-version .icon-action {--ico:17px;color:inherit}
+.hero-version .icon-action:first-child {margin-left:3px}
+.hero-version .hero-update {display:flex;justify-content:center;width:auto;min-width:28px;padding:0 5px;gap:4px;color:#87d8cd}
 .actions {gap:10px;flex-wrap:wrap}
 .btn {gap:6px;border-radius:7px;padding:6px 13px;white-space:nowrap;background:var(--ui-bg-control);color:#ddd;justify-content:center}
 .btn:hover {background:var(--hover)}
@@ -515,7 +581,7 @@ h2 small {margin-left:5px;font-size:13px}
   .hero-content {padding:18px}
   .hero img {object-position:76% 28%}
   .hero::after {background:linear-gradient(45deg,var(--canvas),#181818a8 48%,transparent)}
-  .hero p {margin-bottom:16px}
+  .hero-version {margin:3px 0 10px}
   .btn,.hero .btn {padding:6px 9px;font-size:12px}
   .work-intro .row {padding:10px 0;gap:0}
   .work-intro .summary .ico {display:none}

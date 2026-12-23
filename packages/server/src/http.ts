@@ -130,7 +130,10 @@ export function api<S>(
       const input=c.req.valid('json')
       return c.json(ledger.inspectTurns(input,input.checkpointId,input.episodeId))
     })
-    .get('/api/sessions',c=>c.json({sessions:ledger.directory(),slots:ledger.extension.saveSlots ?? []}))
+    .get('/api/sessions',c=>{
+      const {sessions,otherVersions}=ledger.catalog()
+      return c.json({sessions:ledger.directory(sessions),otherVersions,slots:ledger.extension.saveSlots ?? []})
+    })
     .post('/api/sessions',validator('json',v=>named.extend({clientRequestId:z.uuid()}).parse(v)),c=>{
       const {clientRequestId,name}=c.req.valid('json')
       return c.json(ledger.createSession(clientRequestId,name))

@@ -1,3 +1,7 @@
+import { resolve } from 'node:path'
+import { loadApp } from '../packages/server/src/app-package'
+import { Ledger } from '../packages/server/src/ledger'
+import { lutieVersion } from './lutie-version'
 import {randomUUID} from 'node:crypto'
 import {expect,it} from 'vitest'
 import {workingMemory} from '../packages/server/src/working-memory'
@@ -17,7 +21,7 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
     return saved
   }
   try {
-    expect(info.release).toBe('0.5.0')
+    expect(info.release).toBe(lutieVersion)
     const start=ledger.mount('local','initial')
     await issue('prologueSeen')
     const tides:number[]=[]
@@ -143,5 +147,17 @@ it('keeps two runs on one branch through 76 slices, 20 tides, two archives, reun
     const blank=ledger.mount('blank','new-session')
     expect(blank.view).toMatchObject({hud:{runIndex:1,instruments:[],cradle:[],cabinet:[],wildArchive:[]}})
     expect(ledger.readFolio('blank').slots).toHaveLength(0)
+    if (process.env.LUTIE_COMPAT_ROOT) {
+      const other=await loadApp(resolve(process.env.LUTIE_COMPAT_ROOT,'dist-koma/lutie.koma-app'))
+      expect(other.info.release).not.toBe(info.release)
+      const reader=new Ledger(db,other.extension,other.info.release)
+      expect(reader.directory().map(s=>s.id)).toEqual(ledger.directory().map(s=>s.id))
+      const slots=reader.readFolio('local').slots
+      expect(slots.map(slot=>slot.checkpointId)).toEqual(ledger.readFolio('local').slots.map(slot=>slot.checkpointId))
+      for (const slot of slots) expect(reader.summary(slot.checkpointId)).toEqual(slot.summary)
+      for (const {id} of db.prepare('SELECT id FROM checkpoints').all())
+        expect(reader.readCheckpoint(String(id))).toBeDefined()
+      expect(reader.mount('local','compatibility').checkpointId).toBe(loaded.checkpointId)
+    }
   } finally {db.close()}
 },120000)

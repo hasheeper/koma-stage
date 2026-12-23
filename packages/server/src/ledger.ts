@@ -23,6 +23,7 @@ import {
   type errorCode,
 } from '@koma/protocol'
 import { branchName, canonical, hash, transaction } from './database'
+import {compatible, packageSaveLines, saveLineFor} from './versions'
 import { Compactor } from './compaction'
 import { workingMemory } from './working-memory'
 import {checkProgress, packageRevisions, progressHash, RecoveryMismatch, startProgress} from './recovery'
@@ -119,7 +120,7 @@ export const saveTarget=z.object({
   slot:z.string().optional(),version:z.string().optional(),fork:z.boolean().optional(),
 })
 type SaveTarget=z.infer<typeof saveTarget>
-type Session = Identity & { revision: number; checkpointId: string; release: string; app: string }
+type Session = Identity & { revision: number; checkpointId: string; release: string; saveLine: string | null; app: string }
 type StartOptions<S> = {
   background?:boolean
   join?:(state:S)=>boolean
@@ -148,6 +149,10 @@ export class Ledger<S> {
     this.observers.add(notify)
     return () => this.observers.delete(notify)
   }
+  readonly saveLine: string | null
+  get busy() {
+    return this.active.size > 0 || this.inFlight.size > 0 || this.jobs.size > 0 || this.compactor.busy
+  }
   readonly journal:Journal
   private readonly compactor:Compactor<S>
   private readonly scheduled=new Map<string,{branchId:string;checkpointId:string;zoneId?:string}>()
@@ -164,6 +169,7 @@ export class Ledger<S> {
     readonly settings?: ModelSettings,
     journal?: Journal,
   ) {
+    this.saveLine = saveLineFor(extension.appId, { release, saveLine: packageSaveLines.get(extension) })
     validatePolicies(extension)
     this.journal=journal ?? new Journal(db)
     this.compactor=new Compactor(db,extension,id=>this.readCheckpoint(id),(id,data)=>{
@@ -186,9 +192,9 @@ export class Ledger<S> {
   }
   private session(id: string): Session {
     const row = this.statement(
-      'SELECT s.id sessionId,s.mountId,s.branchId,s.mountEpoch,s.revision,s.release,s.app,b.head checkpointId FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.id=? AND s.archivedAt IS NULL AND b.archivedAt IS NULL',
+      'SELECT s.id sessionId,s.mountId,s.branchId,s.mountEpoch,s.revision,s.release,s.saveLine,s.app,b.head checkpointId FROM sessions s JOIN branches b ON b.id=s.branchId WHERE s.id=? AND s.archivedAt IS NULL AND b.archivedAt IS NULL',
     ).get(id)
-    if (!row || row.app !== this.extension.appId || row.release !== this.release)
+    if (!row || row.app !== this.extension.appId || !compatible(this.extension.appId, this, row as Session))
       return reject('MOUNT_STALE')
     return row as unknown as Session
   }
@@ -219,7 +225,9 @@ export class Ledger<S> {
       hash(row.stateJson) !== row.stateHash
     )
       return reject('SNAPSHOT_INVALID')
-    const state = this.extension.state.safeParse(JSON.parse(row.stateJson))
+    let value: unknown
+    try { value = JSON.parse(row.stateJson) } catch { return reject('SNAPSHOT_INVALID') }
+    const state = this.extension.state.safeParse(value)
     if (!state.success) return reject('SNAPSHOT_INVALID')
     return state.data
   }
@@ -244,8 +252,8 @@ export class Ledger<S> {
     return id
   }
   private initialize(sessionId:string,name:string,initial?:S) {
-    this.statement("INSERT INTO sessions(id,app,release,mountId,name,lastPlayed) VALUES(?,?,?,'',?,?)")
-      .run(sessionId,this.extension.appId,this.release,name,Date.now())
+    this.statement("INSERT INTO sessions(id,app,release,saveLine,mountId,name,lastPlayed) VALUES(?,?,?,?,'',?,?)")
+      .run(sessionId,this.extension.appId,this.release,this.saveLine,name,Date.now())
     const head=this.saveCheckpoint(sessionId,null,null,initial ?? this.extension.initial(),'起始观测')
     const branch=this.createBranch(sessionId,head)
     this.statement('UPDATE sessions SET branchId=? WHERE id=?').run(branch,sessionId)
@@ -308,17 +316,25 @@ export class Ledger<S> {
       label:this.statement('SELECT label FROM checkpoints WHERE id=?').get(checkpointId)?.label,
     })
   }
+  private safeSummary(checkpointId:string) {
+    try {
+      return { summary: this.summary(checkpointId), unavailable: false }
+    } catch (error) {
+      if (!(error instanceof Rejected && error.code === 'SNAPSHOT_INVALID') && !(error instanceof z.ZodError)) throw error
+      return { summary: { label: '快照无法读取，请用原版恢复', excerpt: undefined }, unavailable: true }
+    }
+  }
   readFolio(sessionId:string):Folio {
     const current=this.session(sessionId)
     const branch=this.statement('SELECT updatedAt FROM branches WHERE id=?').get(current.branchId)!
     const slots=this.statement(`SELECT s.*, b.name branchName,b.head,b.archivedAt FROM save_slots s
       JOIN branches b ON b.id=s.branchId WHERE s.sessionId=? ORDER BY s.id`).all(sessionId)
     return {
-      auto:this.summary(current.checkpointId),savedAt:branch.updatedAt===null ? null : Number(branch.updatedAt),
+      auto:this.safeSummary(current.checkpointId).summary,savedAt:branch.updatedAt===null ? null : Number(branch.updatedAt),
       slots:slots.map(row=>({
         id:String(row.id),branchId:String(row.branchId),branchName:String(row.branchName),
         checkpointId:String(row.checkpointId),note:String(row.note),version:String(row.version),savedAt:Number(row.savedAt),
-        atHead:!row.archivedAt && row.head===row.checkpointId,summary:this.summary(String(row.checkpointId)),
+        atHead:!row.archivedAt && row.head===row.checkpointId,summary:this.safeSummary(String(row.checkpointId)).summary,
       })),
     }
   }
@@ -358,10 +374,19 @@ export class Ledger<S> {
   updateSlot(sessionId:string, input:Pick<FolioRequest,'slot'|'version'|'note'|'expectedCheckpointId'> & {operation:'save'|'note'|'delete'}) {
     return this.folio({...this.session(sessionId),...input,type:'ui.folio',requestId:randomUUID()}).folio
   }
-  directory() {
-    const sessions=this.statement(`SELECT id,name,lastPlayed,branchId FROM sessions
-      WHERE app=? AND release=? AND archivedAt IS NULL ORDER BY lastPlayed DESC,rowid DESC`)
-      .all(this.extension.appId,this.release)
+  catalog() {
+    const rows=this.statement(`SELECT id,name,lastPlayed,branchId,release,saveLine FROM sessions
+      WHERE app=? AND archivedAt IS NULL ORDER BY lastPlayed DESC,rowid DESC`)
+      .all(this.extension.appId)
+    const otherVersions: {name:string;release:string}[] = []
+    const sessions=rows.filter(row=>{
+      if (compatible(this.extension.appId, this, row as Session)) return true
+      otherVersions.push({name:String(row.name || '本地观测'),release:String(row.release)})
+      return false
+    })
+    return {sessions,otherVersions}
+  }
+  directory(sessions=this.catalog().sessions) {
     return sessions.map(session=>{
       const branches=this.statement(`SELECT id,name,head,sourceBranchId,sourceCheckpointId,openingNumber,updatedAt
         FROM branches WHERE sessionId=? AND archivedAt IS NULL ORDER BY openingNumber DESC,branchNumber`).all(session.id)
@@ -371,11 +396,11 @@ export class Ledger<S> {
         branchId:String(session.branchId),
         hiddenBranches:hidden.map(row=>({id:String(row.id),name:String(row.name)})),
         branches:branches.map(b=>{
-          const {label,excerpt}=this.summary(String(b.head))
+          const {summary:{label,excerpt},unavailable}=this.safeSummary(String(b.head))
           const count=this.statement(`WITH RECURSIVE path(id) AS (
             SELECT ? UNION ALL SELECT parent FROM checkpoints JOIN path ON checkpoints.id=path.id WHERE parent IS NOT NULL)
             SELECT count(*) AS n FROM floors WHERE checkpointId IN path`).get(b.head)
-          return {id:String(b.id),name:String(b.name),head:String(b.head),label,excerpt,
+          return {id:String(b.id),name:String(b.name),head:String(b.head),label,excerpt,unavailable,
             source:b.sourceBranchId ? String(b.sourceBranchId) : null,point:b.sourceCheckpointId ? String(b.sourceCheckpointId) : null,
             opening:Number(b.openingNumber),updatedAt:Number(b.updatedAt),floors:Number(count?.n)}
         }),
@@ -808,7 +833,7 @@ export class Ledger<S> {
       this.checkHead(scope,scope.expectedCheckpointId)
       if (background) {
         const snapshot=this.view(scope.sessionId)
-        this.refresh(snapshot,recovery)
+        this.refresh(snapshot,recovery,operation==='retry')
         return {snapshot}
       }
       if (original.expectedCheckpointId!==initial.checkpointId || this.extension.internalActions?.includes(action)) return reject('HEAD_STALE')
@@ -937,7 +962,7 @@ export class Ledger<S> {
           this.statement('DELETE FROM execution_recovery WHERE executionId=?').run(ticket.executionId)
         const kind=error instanceof ModelFailure ? error.kind
           : error instanceof TextToolError ? 'tool_format' : undefined
-        return this.journal.finish(ticket,status,wire({code,kind,error:errorDetail(error)}))
+        return this.journal.finish(ticket,status,wire({code,kind,recoveryMismatch:error instanceof RecoveryMismatch || undefined,error:errorDetail(error)}))
       })
       this.journal.publish(event)
       throw new Rejected(code,ticket.executionId,error)
@@ -957,7 +982,9 @@ export class Ledger<S> {
   pendingError(sessionId: string) { return this.pendingFailure(this.session(sessionId))?.decisionId }
   private backgroundRequest(scope:Identity,head:string,decisionId:string) {
     const key='background/'+decisionId
-    const last=this.statement(`SELECT e.id,e.status,e.clientRequestId,json_extract(v.data,'$.expectedCheckpointId') base
+    const last=this.statement(`SELECT e.id,e.status,e.clientRequestId,json_extract(v.data,'$.expectedCheckpointId') base,
+        (SELECT json_extract(data,'$.recoveryMismatch') FROM execution_events
+          WHERE executionId=e.id AND kind='failed' ORDER BY seq DESC LIMIT 1) mismatch
       FROM executions e JOIN execution_events v ON v.executionId=e.id AND v.seq=1
       WHERE e.sessionId=? AND e.branchId=? AND (e.clientRequestId=? OR
         (e.clientRequestId LIKE 'background/revisit/%' AND json_extract(v.data,'$.settlementFor')=?))
@@ -967,9 +994,10 @@ export class Ledger<S> {
     if (last.status==='done' || !this.inCurrentRun(head,String(last.base)))
       return {clientRequestId:'background/revisit/'+last.id,expectedCheckpointId:head}
     return {clientRequestId:String(last.clientRequestId),expectedCheckpointId:String(last.base),
-      point:this.journal.recovery(String(last.id))}
+      point:this.journal.recovery(String(last.id)),
+      mismatched:last.status==='failed' && last.mismatch ? String(last.id) : undefined}
   }
-  private refresh(s: Snapshot,choice?:Command['recovery']) {
+  private refresh(s: Snapshot,choice?:Command['recovery'],retry=false) {
     const queued=this.scheduled.get(s.sessionId)
     if (queued && (!this.scheduledHere(s,s.checkpointId) || (s.activeZone && s.activeZone.zoneId!==queued.zoneId)))
       this.scheduled.delete(s.sessionId)
@@ -983,8 +1011,13 @@ export class Ledger<S> {
     const key=JSON.stringify([s.sessionId,s.branchId,next.decisionId])
     if (this.jobs.has(key)) return
     this.errors.delete(s.sessionId)
+    const {clientRequestId,expectedCheckpointId,point,mismatched}=this.backgroundRequest(s,s.checkpointId,next.decisionId)
+    // Mounting the same pending decision again must not implicitly start a fresh model call.
+    if (mismatched && !retry) {
+      this.errors.set(s.sessionId,{scope:identity.parse(s),decisionId:next.decisionId,executionId:mismatched})
+      return
+    }
     this.jobs.add(key)
-    const {clientRequestId,expectedCheckpointId,point}=this.backgroundRequest(s,s.checkpointId,next.decisionId)
     const recovery=choice ?? (point && {executionId:point.executionId,attempt:point.attempt,mode:'resume' as const})
     const c: Command={...s,action:next.action,clientRequestId,expectedCheckpointId,payload:next.payload ?? {decisionId:next.decisionId},recovery}
     void this.start(c,{background:true}).then(() => this.jobs.delete(key), error => {
@@ -1023,7 +1056,7 @@ export class Ledger<S> {
     const event={action:c.action,payload:c.payload,clientRequestId:c.clientRequestId}
     const policy=n?.dispatch(state,event) ?? {lane:'reducer' as const}
     this.journal.event(ticket,'dispatch',wire(policy))
-    if (progress && policy.lane==='reducer') return reject('INVALID_ACTION')
+    checkProgress(!progress || policy.lane!=='reducer')
     if (ticket.followup && policy.lane!=='reducer') return reject('INVALID_ACTION')
     if (policy.lane==='reducer') return this.commit(ticket,join,undefined,undefined,models)
     if (!models && !(this.demo && policy.lane==='direct_writer')) return reject('UNAVAILABLE')

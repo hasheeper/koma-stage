@@ -161,7 +161,7 @@ export function database(path: string) {
     db.exec('ALTER TABLE branches ADD COLUMN branchNumber INTEGER NOT NULL DEFAULT 0')
   transaction(db, () => {
     const additions = {
-      sessions: ['name TEXT', 'lastPlayed INTEGER', 'archivedAt INTEGER'],
+      sessions: ['name TEXT', 'lastPlayed INTEGER', 'archivedAt INTEGER', 'saveLine TEXT'],
       branches: ['sourceBranchId TEXT', 'sourceCheckpointId TEXT', 'updatedAt INTEGER', 'archivedAt INTEGER'],
     }
     for (const [table, definitions] of Object.entries(additions)) {

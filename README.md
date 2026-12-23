@@ -16,7 +16,7 @@ pnpm build
 pnpm start --app ../project-lutie/dist-koma/lutie.koma-app --surface ../project-lutie --data .stage/agent-v05 --port 4312 --surface-port 4313
 ```
 
-打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.20）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
+默认端口为大厅 `28637`、作品页面 `28638`。上面的开发命令单独指定了端口，打开 [4312 观测工作台](http://127.0.0.1:4312/?inspector=open)。4313 提供游戏资源。Lutie 0.5.0（`@koma/protocol` 0.5.22）的观测会话和宿主模型设置位于 `.stage/agent-v05`，原 0.4.0 存档保存在 `.stage/agent-v04`。开发期也可用 `--surface-url` 指定运行中的作品服务。
 
 新实例以 Mock 和空供应商池启动。抽屉「… → 模型与供应商」里可选择协议、填写 Base URL 与 Key、获取模型列表或手动添加 ID。按需点「测试连接」，分配 GM、Writer 与可选 Fast，选择 Live 后保存。底栏模型菜单支持原位换绑，下一次受理的执行使用新配置。Lutie 的低语选择 `whisper_writer` 档，默认使用 Writer。驻留温习显式选择 Fast，格式修复也优先使用 Fast，未绑定时使用 Writer。
 
@@ -28,9 +28,13 @@ GM 推演中断且已有恢复点时，工作台点「继续推演」，游戏�
 
 「… → 压缩上下文」可在场间立即整理，也可在场内预约，等玩家确认和 GM 结算汇合后执行。主区展示压缩进度和失败重试入口，展开已完成的压缩行可阅读交接备忘录与用量。手动整理只写入 GM 记忆和任务记录。
 
-宿主把连接存入数据根的 `settings/models.json`，密钥仅保存在服务端。编辑留空保留原 Key；重新打开仅显示脱敏尾号。已有旧配置时可在新数据目录首次启动时通过 `--models` 导入一次。`--play` 隐藏调试界面，`--demo` 可启动原确定性观察舱演示。
+宿主把连接存入数据根的 `settings/models.json`。API Key 由服务端按本机账户加密，旧版明文配置在首次读取时自动迁移。macOS 将随机加密密钥存入钥匙串，Windows 用当前用户的 DPAPI 保护 `%LOCALAPPDATA%\Koma Stage\model-key.v1`，其他系统使用用户私有文件 `~/.local/share/koma-stage/model-key.v1`（0600）。同一协议、同一地址下编辑留空可沿用原 Key，重新打开仅显示脱敏尾号。换机或切换系统账户后，绑定的 Key 无法读取时以 Mock 启动。进入「模型与供应商」重新输入 Key 并选择 Live 即可恢复。
+
+新数据目录首次启动时可通过 `--models` 导入一次。原始导入文件由用户自行保管。`--play` 隐藏调试界面，`--demo` 可启动原确定性观察舱演示。
 
 ## 接入与独立验收
+
+工作台在启动时读取 [branding.json](packages/workbench/public/branding.json)。`stage` 配置宿主，`works` 以作品的 `appId` 为键。可分别省略 `title`、`icon` 和 `links`。标题默认使用作品名，图标填写工作台本地路径（如 `/lutie.svg`），同时用于更新面板和浏览器标签。每条相关链接填写 `label`、HTTP 或 HTTPS 的 `url`，可选图标 `icon` 支持 `github`、`website`、`book-open`、`messages` 和默认的 `link`。多条链接按配置顺序显示。
 
 内置的[法庭示例](tests/hearing/server.ts)使用一个证词状态、两轮质询和一个手动槽。浏览器从 [web/index.html](tests/hearing/web/index.html) 进入。Manifest 的 `entries.publicDirs` 声明可直接加载的目录，示例公开 `web` 与 `assets`。未声明时默认开放入口所在目录，旧版 `prototype` 布局沿用原有资源目录。
 

@@ -9,10 +9,14 @@ const props=defineProps<{work:Work;sessions:Session[];selected:string}>()
 const emit=defineEmits<{
   back:[];create:[];open:[id:string];play:[id:string];rename:[id:string];remove:[id:string]
 }>()
-const key='koma.sessions.'+props.work.appId+'.'+props.work.release
+const prefix='koma.sessions.'+props.work.appId+'.'
+const key=prefix+(props.work.saveLine ?? props.work.release)
 function loadOrder():string[] {
   try {
-    const data=JSON.parse(localStorage.getItem(key) ?? '[]')
+    const legacy=props.work.appId==='lutie' && props.work.saveLine==='0.5' ? '0.5.0' : props.work.release
+    const current=localStorage.getItem(key)
+    const data=JSON.parse(current ?? localStorage.getItem(prefix+legacy) ?? '[]')
+    if (current===null && Array.isArray(data) && data.length) localStorage.setItem(key,JSON.stringify(data))
     return Array.isArray(data) ? data.filter(id=>typeof id==='string') : []
   } catch { return [] }
 }
